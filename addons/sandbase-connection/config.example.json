@@ -1,0 +1,19 @@
+{
+  "providers": {
+    "sandbase": {
+      "displayName": "SandBase",
+      "apiBase": "https://api.sandbase.ai/v1",
+      "apiKey": "${SANDBASE_API_KEY}",
+      "api": {
+        "supportedApis": ["chat_completions", "responses"],
+        "preferredApi": "chat_completions"
+      }
+    }
+  },
+  "modelPresets": {
+    "sandbase-deepseek-flash-free": {
+      "provider": "sandbase",
+      "model": "deepseek/deepseek-v4.1-flash:free"
+    }
+  }
+}
