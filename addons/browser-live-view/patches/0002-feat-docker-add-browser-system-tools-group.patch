@@ -1,0 +1,96 @@
+From e3fd57b9d11087bf4d263d353e75d1034870d6e9 Mon Sep 17 00:00:00 2001
+From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 18:23:19 +0200
+Subject: [PATCH 2/7] feat(docker): add browser system tools group
+
+Installs Node.js, Playwright MCP and its matching headless Chromium,
+plus a nanobot-browser-mcp wrapper for tools.mcpServers.
+---
+ docs/deployment.md             | 26 ++++++++++++++++++++++++
+ scripts/docker_system_tools.sh | 36 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 62 insertions(+)
+
+diff --git a/docs/deployment.md b/docs/deployment.md
+index 8a5867e5a..b5a3576f5 100644
+--- a/docs/deployment.md
++++ b/docs/deployment.md
+@@ -74,6 +74,32 @@ NANOBOT_SYSTEM_TOOLS=<group>,<group> docker compose build
+ 
+ | Group | Installs | Use it for |
+ | --- | --- | --- |
++| `browser` | Headless Chromium + Playwright MCP | Browsing sites, filling forms, screenshots |
++
++<details>
++<summary>Use the browser group</summary>
++
++The group adds about 1.8 GB to the image and installs a `nanobot-browser-mcp` wrapper. Add the server to `~/.nanobot/config.json`, then restart the gateway:
++
++```json
++{
++  "tools": {
++    "mcpServers": {
++      "browser": {
++        "command": "nanobot-browser-mcp",
++        "args": [],
++        "toolTimeout": 120
++      }
++    }
++  }
++}
++```
++
++- **Memory:** Chromium needs room to render pages. Raise `deploy.resources.limits.memory` for `nanobot-gateway` in `docker-compose.yml` to at least `2G`.
++- **Output files:** Screenshots and other browser output go to `~/.nanobot/workspace/browser`. Add `--output-dir` to `args` to write them elsewhere.
++- **No browser sandbox:** Pages run without a Chromium sandbox inside the container, so do not point the browser at untrusted sites with logged-in sessions.
++
++</details>
+ 
+ - **Remote access tip:** For a remote server, either restrict port `8765` with a firewall or connect over an SSH tunnel (`ssh -L 8765:127.0.0.1:8765 user@HOST`) and open `http://127.0.0.1:8765` locally.
+ 
+diff --git a/scripts/docker_system_tools.sh b/scripts/docker_system_tools.sh
+index 16d81dcf3..269e92ea8 100644
+--- a/scripts/docker_system_tools.sh
++++ b/scripts/docker_system_tools.sh
+@@ -46,6 +46,42 @@ install_node() {
+ 
+ for tool in $TOOLS; do
+     case "$tool" in
++        browser)
++            install_node
++            # Browsers come from the explicit install below, not npm lifecycle scripts.
++            PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install -g @playwright/mcp@0.0.87
++            # Drive the Playwright CLI shipped inside the installed package tree so the
++            # Chromium build matches the Playwright version @playwright/mcp depends on.
++            npm_root=$(npm root -g)
++            playwright_cli=
++            for candidate in \
++                "$npm_root/playwright-core/cli.js" \
++                "$npm_root/@playwright/mcp/node_modules/playwright-core/cli.js" \
++                "$npm_root/playwright/cli.js" \
++                "$npm_root/@playwright/mcp/node_modules/playwright/cli.js"
++            do
++                if [ -f "$candidate" ]; then
++                    playwright_cli=$candidate
++                    break
++                fi
++            done
++            [ -n "$playwright_cli" ] || { echo "browser: no Playwright CLI under $npm_root" >&2; exit 1; }
++            # Shared path, readable by the runtime user (uid 1000) that starts the MCP server.
++            PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright node "$playwright_cli" install --with-deps chromium
++            chmod -R a+rX /opt/ms-playwright
++            cat > /usr/local/bin/nanobot-browser-mcp <<'EOF'
++#!/bin/sh
++# Headless Chromium over MCP. Installed by NANOBOT_SYSTEM_TOOLS=browser.
++set -eu
++export PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
++output_dir="${HOME:-/home/nanobot}/.nanobot/workspace/browser"
++mkdir -p "$output_dir"
++# The container drops all capabilities, so Chromium cannot start its own sandbox.
++exec playwright-mcp --headless --browser chromium --isolated --no-sandbox \
++    --output-dir "$output_dir" "$@"
++EOF
++            chmod +x /usr/local/bin/nanobot-browser-mcp
++            ;;
+         *)
+             echo "Unknown NANOBOT_SYSTEM_TOOLS entry: $tool" >&2
+             exit 1

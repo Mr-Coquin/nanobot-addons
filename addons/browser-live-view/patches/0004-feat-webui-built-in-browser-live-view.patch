@@ -1,0 +1,3625 @@
+From 58ae10872b1119e81a7eb72eba168e3e12122d57 Mon Sep 17 00:00:00 2001
+From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:23:48 +0200
+Subject: [PATCH 4/7] feat(webui): built-in browser live view
+
+Stream the agent's browser into a Browser panel next to the chat,
+through the authenticated WebUI WebSocket (a small VNC proxy in the
+gateway), so people can solve CAPTCHAs and log in without a separate
+port or password.
+
+- Gateway: /webui/browser-view WebSocket proxied to the local x11vnc,
+  one-time tickets over the authenticated chat socket, status route and
+  a webui.browser-view.v1 capability. The binary subprotocol is accepted
+  only when a client offers it.
+- WebUI: noVNC 1.7.0 panel (lazy chunk), header toggle, full screen on
+  mobile, reconnect toasts, i18n.
+- Agent: browser_request_human tool renders an Open browser card.
+- Docker browser group: takeover by default (Xvfb + localhost-only
+  x11vnc), NANOBOT_BROWSER_HEADLESS=1 opts out; noVNC, websockify, port
+  6080 and the VNC password are gone. The browser MCP server registers
+  itself when nanobot-browser-mcp is installed.
+---
+ THIRD_PARTY_NOTICES.md                        | 391 ++++++++++++++++++
+ docs/deployment.md                            |  35 +-
+ docs/webui.md                                 |   7 +
+ nanobot/agent/tools/browser_handoff.py        |  85 ++++
+ nanobot/agent/tools/mcp.py                    |  26 +-
+ nanobot/channels/websocket/runtime.py         |  13 +
+ .../tests/test_browser_view_endpoint.py       | 230 +++++++++++
+ nanobot/webui/browser_view.py                 | 127 ++++++
+ nanobot/webui/client_contract.py              |   2 +
+ nanobot/webui/gateway_endpoint.py             |  12 +
+ nanobot/webui/gateway_services.py             |   7 +-
+ nanobot/webui/ws_http.py                      |  30 ++
+ scripts/docker_system_tools.sh                |  36 +-
+ tests/tools/test_browser_handoff.py           |  86 ++++
+ tests/tools/test_browser_mcp_autoregister.py  |  60 +++
+ tests/webui/test_browser_view.py              | 159 +++++++
+ webui/browser/browser-view-fixture.tsx        |  64 +++
+ webui/browser/browser-view.spec.ts            |  63 +++
+ webui/browser/fixture.tsx                     |   4 +
+ webui/package-lock.json                       |   7 +
+ webui/package.json                            |   1 +
+ webui/src/components/BrowserPanel.tsx         | 104 +++++
+ webui/src/components/BrowserPanelView.tsx     |  93 +++++
+ .../thread/AgentActivityCluster.tsx           |   3 +
+ webui/src/components/thread/ThreadHeader.tsx  |   5 +
+ webui/src/components/thread/ThreadShell.tsx   |  86 +++-
+ .../thread/activity/BrowserHandoffRow.tsx     |  47 +++
+ .../thread/activity/TrajectoryTimeline.tsx    |  11 +
+ .../thread/activity/browser-panel-context.ts  |   4 +
+ .../thread/activity/trajectory-graph-model.ts |  27 +-
+ webui/src/dev/gallery/content.tsx             |  38 +-
+ .../src/dev/gallery/locales/previews/en.json  |   6 +
+ .../src/dev/gallery/locales/previews/es.json  |   6 +
+ .../src/dev/gallery/locales/previews/fr.json  |   6 +
+ .../src/dev/gallery/locales/previews/he.json  |   6 +
+ .../src/dev/gallery/locales/previews/id.json  |   6 +
+ .../src/dev/gallery/locales/previews/ja.json  |   6 +
+ .../src/dev/gallery/locales/previews/ko.json  |   6 +
+ .../dev/gallery/locales/previews/pt-BR.json   |   6 +
+ .../src/dev/gallery/locales/previews/ru.json  |   6 +
+ .../src/dev/gallery/locales/previews/vi.json  |   6 +
+ .../dev/gallery/locales/previews/zh-CN.json   |   6 +
+ .../dev/gallery/locales/previews/zh-TW.json   |   6 +
+ webui/src/hooks/useBrowserPanelState.ts       |  55 +++
+ webui/src/i18n/locales/en/common.json         |  14 +
+ webui/src/i18n/locales/es/common.json         |  14 +
+ webui/src/i18n/locales/fr/common.json         |  14 +
+ webui/src/i18n/locales/he/common.json         |  14 +
+ webui/src/i18n/locales/id/common.json         |  14 +
+ webui/src/i18n/locales/ja/common.json         |  14 +
+ webui/src/i18n/locales/ko/common.json         |  14 +
+ webui/src/i18n/locales/pt-BR/common.json      |  14 +
+ webui/src/i18n/locales/ru/common.json         |  14 +
+ webui/src/i18n/locales/vi/common.json         |  14 +
+ webui/src/i18n/locales/zh-CN/common.json      |  14 +
+ webui/src/i18n/locales/zh-TW/common.json      |  14 +
+ webui/src/icons/index.tsx                     |   1 +
+ webui/src/icons/svg/browser.svg               |   1 +
+ webui/src/lib/api.ts                          |   9 +
+ webui/src/lib/types.ts                        |   8 +
+ webui/src/tests/browser-handoff.test.tsx      |  81 ++++
+ webui/src/tests/browser-panel.test.tsx        | 145 +++++++
+ webui/src/types/novnc.d.ts                    |  40 ++
+ webui/vite.config.ts                          |   5 +
+ 64 files changed, 2391 insertions(+), 57 deletions(-)
+ create mode 100644 nanobot/agent/tools/browser_handoff.py
+ create mode 100644 nanobot/channels/websocket/tests/test_browser_view_endpoint.py
+ create mode 100644 nanobot/webui/browser_view.py
+ create mode 100644 tests/tools/test_browser_handoff.py
+ create mode 100644 tests/tools/test_browser_mcp_autoregister.py
+ create mode 100644 tests/webui/test_browser_view.py
+ create mode 100644 webui/browser/browser-view-fixture.tsx
+ create mode 100644 webui/browser/browser-view.spec.ts
+ create mode 100644 webui/src/components/BrowserPanel.tsx
+ create mode 100644 webui/src/components/BrowserPanelView.tsx
+ create mode 100644 webui/src/components/thread/activity/BrowserHandoffRow.tsx
+ create mode 100644 webui/src/components/thread/activity/browser-panel-context.ts
+ create mode 100644 webui/src/hooks/useBrowserPanelState.ts
+ create mode 100644 webui/src/icons/svg/browser.svg
+ create mode 100644 webui/src/tests/browser-handoff.test.tsx
+ create mode 100644 webui/src/tests/browser-panel.test.tsx
+ create mode 100644 webui/src/types/novnc.d.ts
+
+diff --git a/THIRD_PARTY_NOTICES.md b/THIRD_PARTY_NOTICES.md
+index df3fd21f5..7e68beccb 100644
+--- a/THIRD_PARTY_NOTICES.md
++++ b/THIRD_PARTY_NOTICES.md
+@@ -242,6 +242,397 @@ SOFTWARE.
+ 
+ ---
+ 
++## noVNC — browser live view (MPL-2.0)
++
++- **Source**: https://github.com/novnc/noVNC
++- **Component**: `@novnc/novnc` 1.7.0.
++- **Bundled**: the WebUI's async Browser-panel chunk under `nanobot/web/dist/assets/`
++- **Corresponding source**: the pinned npm tarball
++  https://registry.npmjs.org/@novnc/novnc/-/novnc-1.7.0.tgz
++
++The WebUI bundles the unmodified pinned package. Under MPL-2.0 section 3.2,
++the corresponding source for the bundled executable form is available from
++the tarball above for as long as the packaged distribution is offered.
++
++```
++Mozilla Public License Version 2.0
++==================================
++
++1. Definitions
++--------------
++
++1.1. "Contributor"
++    means each individual or legal entity that creates, contributes to
++    the creation of, or owns Covered Software.
++
++1.2. "Contributor Version"
++    means the combination of the Contributions of others (if any) used
++    by a Contributor and that particular Contributor's Contribution.
++
++1.3. "Contribution"
++    means Covered Software of a particular Contributor.
++
++1.4. "Covered Software"
++    means Source Code Form to which the initial Contributor has attached
++    the notice in Exhibit A, the Executable Form of such Source Code
++    Form, and Modifications of such Source Code Form, in each case
++    including portions thereof.
++
++1.5. "Incompatible With Secondary Licenses"
++    means
++
++    (a) that the initial Contributor has attached the notice described
++        in Exhibit B to the Covered Software; or
++
++    (b) that the Covered Software was made available under the terms of
++        version 1.1 or earlier of the License, but not also under the
++        terms of a Secondary License.
++
++1.6. "Executable Form"
++    means any form of the work other than Source Code Form.
++
++1.7. "Larger Work"
++    means a work that combines Covered Software with other material, in
++    a separate file or files, that is not Covered Software.
++
++1.8. "License"
++    means this document.
++
++1.9. "Licensable"
++    means having the right to grant, to the maximum extent possible,
++    whether at the time of the initial grant or subsequently, any and
++    all of the rights conveyed by this License.
++
++1.10. "Modifications"
++    means any of the following:
++
++    (a) any file in Source Code Form that results from an addition to,
++        deletion from, or modification of the contents of Covered
++        Software; or
++
++    (b) any new file in Source Code Form that contains any Covered
++        Software.
++
++1.11. "Patent Claims" of a Contributor
++    means any patent claim(s), including without limitation, method,
++    process, and apparatus claims, in any patent Licensable by such
++    Contributor that would be infringed, but for the grant of the
++    License, by the making, using, selling, offering for sale, having
++    made, import, or transfer of either its Contributions or its
++    Contributor Version.
++
++1.12. "Secondary License"
++    means either the GNU General Public License, Version 2.0, the GNU
++    Lesser General Public License, Version 2.1, the GNU Affero General
++    Public License, Version 3.0, or any later versions of those
++    licenses.
++
++1.13. "Source Code Form"
++    means the form of the work preferred for making modifications.
++
++1.14. "You" (or "Your")
++    means an individual or a legal entity exercising rights under this
++    License. For legal entities, "You" includes any entity that
++    controls, is controlled by, or is under common control with You. For
++    purposes of this definition, "control" means (a) the power, direct
++    or indirect, to cause the direction or management of such entity,
++    whether by contract or otherwise, or (b) ownership of more than
++    fifty percent (50%) of the outstanding shares or beneficial
++    ownership of such entity.
++
++2. License Grants and Conditions
++--------------------------------
++
++2.1. Grants
++
++Each Contributor hereby grants You a world-wide, royalty-free,
++non-exclusive license:
++
++(a) under intellectual property rights (other than patent or trademark)
++    Licensable by such Contributor to use, reproduce, make available,
++    modify, display, perform, distribute, and otherwise exploit its
++    Contributions, either on an unmodified basis, with Modifications, or
++    as part of a Larger Work; and
++
++(b) under Patent Claims of such Contributor to make, use, sell, offer
++    for sale, have made, import, and otherwise transfer either its
++    Contributions or its Contributor Version.
++
++2.2. Effective Date
++
++The licenses granted in Section 2.1 with respect to any Contribution
++become effective for each Contribution on the date the Contributor first
++distributes such Contribution.
++
++2.3. Limitations on Grant Scope
++
++The licenses granted in this Section 2 are the only rights granted under
++this License. No additional rights or licenses will be implied from the
++distribution or licensing of Covered Software under this License.
++Notwithstanding Section 2.1(b) above, no patent license is granted by a
++Contributor:
++
++(a) for any code that a Contributor has removed from Covered Software;
++    or
++
++(b) for infringements caused by: (i) Your and any other third party's
++    modifications of Covered Software, or (ii) the combination of its
++    Contributions with other software (except as part of its Contributor
++    Version); or
++
++(c) under Patent Claims infringed by Covered Software in the absence of
++    its Contributions.
++
++This License does not grant any rights in the trademarks, service marks,
++or logos of any Contributor (except as may be necessary to comply with
++the notice requirements in Section 3.4).
++
++2.4. Subsequent Licenses
++
++No Contributor makes additional grants as a result of Your choice to
++distribute the Covered Software under a subsequent version of this
++License (see Section 10.2) or under the terms of a Secondary License (if
++permitted under the terms of Section 3.3).
++
++2.5. Representation
++
++Each Contributor represents that the Contributor believes its
++Contributions are its original creation(s) or it has sufficient rights
++to grant the rights to its Contributions conveyed by this License.
++
++2.6. Fair Use
++
++This License is not intended to limit any rights You have under
++applicable copyright doctrines of fair use, fair dealing, or other
++equivalents.
++
++2.7. Conditions
++
++Sections 3.1, 3.2, 3.3, and 3.4 are conditions of the licenses granted
++in Section 2.1.
++
++3. Responsibilities
++-------------------
++
++3.1. Distribution of Source Form
++
++All distribution of Covered Software in Source Code Form, including any
++Modifications that You create or to which You contribute, must be under
++the terms of this License. You must inform recipients that the Source
++Code Form of the Covered Software is governed by the terms of this
++License, and how they can obtain a copy of this License. You may not
++attempt to alter or restrict the recipients' rights in the Source Code
++Form.
++
++3.2. Distribution of Executable Form
++
++If You distribute Covered Software in Executable Form then:
++
++(a) such Covered Software must also be made available in Source Code
++    Form, as described in Section 3.1, and You must inform recipients of
++    the Executable Form how they can obtain a copy of such Source Code
++    Form by reasonable means in a timely manner, at a charge no more
++    than the cost of distribution to the recipient; and
++
++(b) You may distribute such Executable Form under the terms of this
++    License, or sublicense it under different terms, provided that the
++    license for the Executable Form does not attempt to limit or alter
++    the recipients' rights in the Source Code Form under this License.
++
++3.3. Distribution of a Larger Work
++
++You may create and distribute a Larger Work under terms of Your choice,
++provided that You also comply with the requirements of this License for
++the Covered Software. If the Larger Work is a combination of Covered
++Software with a work governed by one or more Secondary Licenses, and the
++Covered Software is not Incompatible With Secondary Licenses, this
++License permits You to additionally distribute such Covered Software
++under the terms of such Secondary License(s), so that the recipient of
++the Larger Work may, at their option, further distribute the Covered
++Software under the terms of either this License or such Secondary
++License(s).
++
++3.4. Notices
++
++You may not remove or alter the substance of any license notices
++(including copyright notices, patent notices, disclaimers of warranty,
++or limitations of liability) contained within the Source Code Form of
++the Covered Software, except that You may alter any license notices to
++the extent required to remedy known factual inaccuracies.
++
++3.5. Application of Additional Terms
++
++You may choose to offer, and to charge a fee for, warranty, support,
++indemnity or liability obligations to one or more recipients of Covered
++Software. However, You may do so only on Your own behalf, and not on
++behalf of any Contributor. You must make it absolutely clear that any
++such warranty, support, indemnity, or liability obligation is offered by
++You alone, and You hereby agree to indemnify every Contributor for any
++liability incurred by such Contributor as a result of warranty, support,
++indemnity or liability terms You offer. You may include additional
++disclaimers of warranty and limitations of liability specific to any
++jurisdiction.
++
++4. Inability to Comply Due to Statute or Regulation
++---------------------------------------------------
++
++If it is impossible for You to comply with any of the terms of this
++License with respect to some or all of the Covered Software due to
++statute, judicial order, or regulation then You must: (a) comply with
++the terms of this License to the maximum extent possible; and (b)
++describe the limitations and the code they affect. Such description must
++be placed in a text file included with all distributions of the Covered
++Software under the name "LEGAL". Such description must be included in
++each copy of the Covered Software that You distribute, or made available
++along with each copy in a manner that is reasonably calculated to inform
++recipients of the Covered Software of the limitations.
++
++5. Termination
++--------------
++
++5.1. The rights granted under this License will terminate automatically
++if You fail to comply with any of its terms. However, if You become
++compliant, then the rights granted under this License from a particular
++Contributor are reinstated (a) provisionally, unless and until such
++Contributor explicitly and finally terminates Your grants, and (b) on an
++ongoing basis, if such Contributor fails to notify You of the
++non-compliance by some reasonable means prior to 60 days after You have
++come back into compliance. Moreover, Your grants from a particular
++Contributor are reinstated on an ongoing basis if such Contributor
++notifies You of the non-compliance by some reasonable means, this is the
++first time You have received notice of non-compliance with this License
++from such Contributor, and You become compliant prior to 30 days after
++Your receipt of the notice.
++
++5.2. If You initiate litigation against any entity by asserting a patent
++infringement claim (excluding declaratory judgment actions,
++counter-claims, and cross-claims) alleging that a Contributor Version
++directly or indirectly infringes any patent, then the rights granted to
++You by any and all Contributors for the Covered Software under Section
++2.1 of this License shall terminate.
++
++5.3. In the event of termination under Sections 5.1 or 5.2 above, all
++end user license agreements (excluding distributors and resellers) which
++have been validly granted by You or Your distributors under this License
++prior to termination shall survive termination.
++
++************************************************************************
++*                                                                      *
++*  6. Disclaimer of Warranty                                           *
++*  -------------------------                                           *
++*                                                                      *
++*  Covered Software is provided under this License on an "as is"       *
++*  basis, without warranty of any kind, either expressed, implied, or  *
++*  statutory, including, without limitation, warranties that the       *
++*  Covered Software is free of defects, merchantable, fit for a        *
++*  particular purpose or non-infringing. The entire risk as to the     *
++*  quality and performance of the Covered Software is with You.        *
++*  Should any Covered Software prove defective in any respect, You     *
++*  (not any Contributor) assume the cost of any necessary servicing,   *
++*  repair, or correction. This disclaimer of warranty constitutes an   *
++*  essential part of this License. No use of any Covered Software is   *
++*  authorized under this License except under this disclaimer.         *
++*                                                                      *
++************************************************************************
++
++************************************************************************
++*                                                                      *
++*  7. Limitation of Liability                                          *
++*  --------------------------                                          *
++*                                                                      *
++*  Under no circumstances and under no legal theory, whether tort      *
++*  (including negligence), contract, or otherwise, shall any           *
++*  Contributor, or anyone who distributes Covered Software as          *
++*  permitted above, be liable to You for any direct, indirect,         *
++*  special, incidental, or consequential damages of any character      *
++*  including, without limitation, damages for lost profits, loss of    *
++*  goodwill, work stoppage, computer failure or malfunction, or any    *
++*  and all other commercial damages or losses, even if such party      *
++*  shall have been informed of the possibility of such damages. This   *
++*  limitation of liability shall not apply to liability for death or   *
++*  personal injury resulting from such party's negligence to the       *
++*  extent applicable law prohibits such limitation. Some               *
++*  jurisdictions do not allow the exclusion or limitation of           *
++*  incidental or consequential damages, so this exclusion and          *
++*  limitation may not apply to You.                                    *
++*                                                                      *
++************************************************************************
++
++8. Litigation
++-------------
++
++Any litigation relating to this License may be brought only in the
++courts of a jurisdiction where the defendant maintains its principal
++place of business and such litigation shall be governed by laws of that
++jurisdiction, without reference to its conflict-of-law provisions.
++Nothing in this Section shall prevent a party's ability to bring
++cross-claims or counter-claims.
++
++9. Miscellaneous
++----------------
++
++This License represents the complete agreement concerning the subject
++matter hereof. If any provision of this License is held to be
++unenforceable, such provision shall be reformed only to the extent
++necessary to make it enforceable. Any law or regulation which provides
++that the language of a contract shall be construed against the drafter
++shall not be used to construe this License against a Contributor.
++
++10. Versions of the License
++---------------------------
++
++10.1. New Versions
++
++Mozilla Foundation is the license steward. Except as provided in Section
++10.3, no one other than the license steward has the right to modify or
++publish new versions of this License. Each version will be given a
++distinguishing version number.
++
++10.2. Effect of New Versions
++
++You may distribute the Covered Software under the terms of the version
++of the License under which You originally received the Covered Software,
++or under the terms of any subsequent version published by the license
++steward.
++
++10.3. Modified Versions
++
++If you create software not governed by this License, and you want to
++create a new license for such software, you may create and use a
++modified version of this License if you rename the license and remove
++any references to the name of the license steward (except to note that
++such modified license differs from this License).
++
++10.4. Distributing Source Code Form that is Incompatible With Secondary
++Licenses
++
++If You choose to distribute Source Code Form that is Incompatible With
++Secondary Licenses under the terms of this version of the License, the
++notice described in Exhibit B of this License must be attached.
++
++Exhibit A - Source Code Form License Notice
++-------------------------------------------
++
++  This Source Code Form is subject to the terms of the Mozilla Public
++  License, v. 2.0. If a copy of the MPL was not distributed with this
++  file, You can obtain one at http://mozilla.org/MPL/2.0/.
++
++If it is not possible or desirable to put the notice in a particular
++file, then You may include the notice in a location (such as a LICENSE
++file in a relevant directory) where a recipient would be likely to look
++for such a notice.
++
++You may add additional accurate notices of copyright ownership.
++
++Exhibit B - "Incompatible With Secondary Licenses" Notice
++---------------------------------------------------------
++
++  This Source Code Form is "Incompatible With Secondary Licenses", as
++  defined by the Mozilla Public License, v. 2.0.
++```
++
++---
++
+ ## Pierre Diffs and Highlights — code highlighting and read-only diffs (Apache-2.0 and MIT dependencies)
+ 
+ - **Source**: https://github.com/pierrecomputer/pierre
+diff --git a/docs/deployment.md b/docs/deployment.md
+index 303ee2708..3bb3063c6 100644
+--- a/docs/deployment.md
++++ b/docs/deployment.md
+@@ -74,12 +74,12 @@ NANOBOT_SYSTEM_TOOLS=<group>,<group> docker compose build
+ 
+ | Group | Installs | Use it for |
+ | --- | --- | --- |
+-| `browser` | Chromium + Playwright MCP, live view (Xvfb, x11vnc, noVNC) | Browsing sites, filling forms, screenshots, human takeover |
++| `browser` | Chromium + Playwright MCP, virtual display with a built-in live view (Xvfb, x11vnc) | Browsing sites, filling forms, screenshots, human takeover |
+ 
+ <details>
+ <summary>Use the browser group</summary>
+ 
+-The group adds about 2.1 GB to the image and installs a `nanobot-browser-mcp` wrapper. Add the server to `~/.nanobot/config.json`, then restart the gateway:
++The group adds about 2.1 GB to the image and installs a `nanobot-browser-mcp` wrapper. When the gateway starts and finds the wrapper on disk, it registers the `browser` MCP server automatically and logs one line; you do not need a `config.json` entry. A manually configured `browser` server always wins, so you can still customize `args` or `toolTimeout`:
+ 
+ ```json
+ {
+@@ -100,46 +100,31 @@ The group adds about 2.1 GB to the image and installs a `nanobot-browser-mcp` wr
+ - **No browser sandbox:** Pages run without a Chromium sandbox inside the container, so do not point the browser at untrusted sites with logged-in sessions.
+ 
+ <details>
+-<summary>Takeover mode: let a human finish a step</summary>
++<summary>Browser live view: let a human finish a step</summary>
+ 
+-`NANOBOT_BROWSER_TAKEOVER=1` runs the browser headed on a virtual display and serves a password-protected live view (Xvfb, x11vnc, noVNC). A person can then solve a CAPTCHA, log in or type a one-time code, and the agent continues in the same browser. Without the variable the wrapper stays headless and isolated.
++Takeover is the group's default: the browser runs headed on a virtual display (Xvfb), and x11vnc serves that display on container loopback only. The WebUI gateway proxies it over its authenticated WebSocket, so a person can solve a CAPTCHA, log in or type a one-time code in the **Browser** panel of the WebUI, and the agent continues in the same browser. No view port is published, there is no VNC password, and no raw URL is handed out: anyone who can open the panel already holds a WebUI login.
+ 
+-The MCP client passes only a small environment allowlist to stdio servers, so set the variables in the server's `env` block, not only in Compose. `${VAR}` references are resolved from the gateway environment, which keeps the password out of `config.json`. Extend the `browser` entry above:
++To opt out and run a plain headless browser, set `NANOBOT_BROWSER_HEADLESS=1`. The MCP client passes only a small environment allowlist to stdio servers, so set it in the server's `env` block; `${VAR}` references are resolved from the gateway environment:
+ 
+ ```json
+ "browser": {
+   "command": "nanobot-browser-mcp",
+   "args": [],
+   "env": {
+-    "NANOBOT_BROWSER_TAKEOVER": "1",
+-    "NANOBOT_BROWSER_VNC_PASSWORD": "${NANOBOT_BROWSER_VNC_PASSWORD}"
++    "NANOBOT_BROWSER_HEADLESS": "1"
+   },
+   "toolTimeout": 120
+ }
+ ```
+ 
+-In `docker-compose.yml`, add the password to `environment` and the view port to `ports` of `nanobot-gateway`, keeping the port bound to loopback:
+-
+-```yaml
+-services:
+-  nanobot-gateway:
+-    environment:
+-      NANOBOT_BROWSER_VNC_PASSWORD: ${NANOBOT_BROWSER_VNC_PASSWORD:-}
+-    ports:
+-      - 127.0.0.1:6080:6080
+-```
+-
+-Export `NANOBOT_BROWSER_VNC_PASSWORD` (at least 8 characters) on the host, then run `docker compose up -d` to recreate the gateway. `NANOBOT_BROWSER_VIEW_PORT` in the same `env` block moves the view off `6080`; publish that port instead.
+-
+-- **Open the live view:** Reach the host over an SSH tunnel (`ssh -L 6080:127.0.0.1:6080 user@HOST`), Tailscale, or a reverse proxy with TLS, then open `http://127.0.0.1:6080/vnc.html`, click **Connect** and enter the password. Never expose the port publicly: VNC traffic is unencrypted and only the first 8 password characters are used, so anyone who reaches the port and knows the password controls the browser.
++- **Open the live view:** Click the **Browser** button in the WebUI thread header (it appears when the browser is running) or **Open browser** on a handoff card. Several tabs or devices can watch and drive the same display; inputs from all viewers land on one display, so agree on one driver at a time.
+ - **Persistent profile:** Takeover mode drops `--isolated` and keeps the profile in `~/.nanobot/workspace/browser/profile`, so logins survive restarts and stay readable in the workspace. Treat that directory as a secret and delete it to sign out everywhere. Only one MCP client can use the profile at a time.
+ - **Window:** No window manager is installed. Playwright sizes the window to a 1280x720 viewport plus Chromium's toolbar, which fits the 1366x900 virtual display; the window cannot be moved or maximized.
+-- **Helpers and logs:** Xvfb, x11vnc and websockify start once and are reused after an MCP restart. Their logs are `/tmp/nanobot-browser-*.log`. A changed password takes effect after the container restarts.
+-- **Image size:** The live-view stack adds roughly 300 MB on top of the browser group.
++- **Helpers and logs:** Xvfb and x11vnc start when the MCP server first connects and are reused after an MCP restart. Their logs are `/tmp/nanobot-browser-*.log`.
+ 
+-**Teach the agent to hand over:** Playwright MCP has no "ask the human" tool, so add an instruction to your `AGENTS.md` or skill, for example:
++**Teach the agent to hand over:** the gateway provides a `browser_request_human` tool whenever the browser group is installed. Add an instruction to your `AGENTS.md` or skill, for example:
+ 
+-> When a page needs a CAPTCHA, login, 2FA code or payment confirmation, stop, send the user the live view link `http://127.0.0.1:6080/vnc.html` (or their tunnel/proxy URL) and ask them to finish the step, then wait for their reply before continuing.
++> When a page needs a CAPTCHA, login, 2FA code or payment confirmation, call `browser_request_human` with what you need, end your turn, and wait for the user's reply before continuing. The user finishes the step in the WebUI Browser panel.
+ 
+ </details>
+ 
+diff --git a/docs/webui.md b/docs/webui.md
+index 8116d418b..6404560dc 100644
+--- a/docs/webui.md
++++ b/docs/webui.md
+@@ -158,6 +158,13 @@ In a streaming reply, a Mermaid block shows source until its closing fence arriv
+ 
+ File edits show the path and changed line counts. Change **Settings → Appearance → Edit preview** between **Summary**, inline **Diff**, and **Collapsed diff**. Click any filename to open a read-only preview tab (text previews up to 384 KiB; PNG/JPEG/GIF/WebP images up to 8 MiB; Markdown renders with a **Source** toggle; Mermaid diagrams render automatically). Right-click a file reference or tab to copy its path.
+ 
++### Browser live view
++
++When the gateway runs the Docker browser group (see [Deployment](./deployment.md)), a **Browser** button appears in the thread header. It opens a live view of the agent's browser beside the chat: you watch the same display the agent drives, and you can take over with keyboard and mouse to solve a CAPTCHA, log in, or type a 2FA code, then continue the conversation. On narrow screens the view covers the thread full width; on the desktop you can drag its left edge to resize it. The chat keeps running behind the panel, and several tabs or devices can watch the same display (agree on one driver at a time).
++
++The view streams over the same authenticated WebUI connection as the chat, so it needs no extra port or password and follows your reverse proxy setup. When the agent calls the `browser_request_human` tool, the request shows up in the activity as a handoff card with an **Open browser** button; clicking it opens the same panel. The panel shows the browser of the gateway you are directly connected to; remote connections do not stream their own browser view in this version.
++
++
+ ### Model failures
+ 
+ If a model call fails after automatic retries stop, any partial reply is preserved and the WebUI shows why it failed. Click **Continue** to resume from the saved conversation, or open model settings to fix credentials or switch models. Review completed tool calls before continuing, as the model may re-run tools if needed.
+diff --git a/nanobot/agent/tools/browser_handoff.py b/nanobot/agent/tools/browser_handoff.py
+new file mode 100644
+index 000000000..5126af54d
+--- /dev/null
++++ b/nanobot/agent/tools/browser_handoff.py
+@@ -0,0 +1,85 @@
++"""Ask a human to complete a step in the agent's browser (CAPTCHA, login, 2FA)."""
++
++from __future__ import annotations
++
++from pathlib import Path
++from typing import TYPE_CHECKING, Any
++
++from nanobot.agent.tools.base import Tool, ToolResult, tool_parameters
++from nanobot.agent.tools.context import ToolContext, current_request_context
++from nanobot.agent.tools.schema import StringSchema, tool_parameters_schema
++from nanobot.bus.events import OutboundMessage
++
++if TYPE_CHECKING:
++    from nanobot.bus.queue import MessageBus
++
++# Installed by the Docker ``browser`` system tools group; takeover with a live
++# view is that group's default mode.
++BROWSER_MCP_WRAPPER_PATH = "/usr/local/bin/nanobot-browser-mcp"
++
++
++@tool_parameters(
++    tool_parameters_schema(
++        reason=StringSchema(
++            "What the human needs to do in the browser, "
++            "for example 'solve the CAPTCHA on the login page'.",
++            min_length=1,
++            max_length=500,
++        ),
++        required=["reason"],
++    )
++)
++class BrowserRequestHumanTool(Tool):
++    """Hand the browser over to the user and end the turn until they reply."""
++
++    def __init__(self, bus: MessageBus | None = None) -> None:
++        self._bus = bus
++
++    @classmethod
++    def enabled(cls, ctx: ToolContext) -> bool:
++        return Path(BROWSER_MCP_WRAPPER_PATH).is_file()
++
++    @classmethod
++    def create(cls, ctx: ToolContext) -> Tool:
++        return cls(bus=ctx.bus)
++
++    @property
++    def name(self) -> str:
++        return "browser_request_human"
++
++    @property
++    def description(self) -> str:
++        return (
++            "Ask the user to complete a step in the agent's browser (CAPTCHA, login, "
++            "2FA code, payment confirmation). The user sees the request in the WebUI "
++            "Browser panel and takes over the live view. After calling this tool, end "
++            "your turn and wait for the user's reply before continuing."
++        )
++
++    async def execute(self, reason: str, **kwargs: Any) -> Any:
++        from nanobot.webui.browser_view import BrowserViewService
++
++        if not await BrowserViewService().available():
++            return ToolResult.error(
++                "Error: the browser live view is not running. Use the browser tools to "
++                "start the browser first, then request the handoff again."
++            )
++        request_ctx = current_request_context()
++        if (
++            self._bus is not None
++            and request_ctx is not None
++            and request_ctx.channel != "websocket"
++        ):
++            await self._bus.publish_outbound(OutboundMessage(
++                channel=request_ctx.channel,
++                chat_id=request_ctx.chat_id,
++                content=(
++                    f"The agent needs your help in the browser: {reason}. "
++                    "Open the WebUI Browser panel to complete the step, then reply here."
++                ),
++            ))
++        return ToolResult(
++            f"Browser handoff requested: {reason}. End your turn now and wait for the "
++            "user's reply. The user completes the step in the Browser panel; do not "
++            "retry or continue browsing until they respond."
++        )
+diff --git a/nanobot/agent/tools/mcp.py b/nanobot/agent/tools/mcp.py
+index 58e5e2c2f..fa608acb3 100644
+--- a/nanobot/agent/tools/mcp.py
++++ b/nanobot/agent/tools/mcp.py
+@@ -11,6 +11,7 @@ import urllib.parse
+ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Mapping
+ from contextlib import AsyncExitStack, asynccontextmanager, suppress
+ from functools import partial
++from pathlib import Path
+ from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast
+ 
+ import httpx
+@@ -1407,13 +1408,36 @@ def session_extra(metadata: Mapping[str, Any] | None) -> dict[str, Any]:
+     return {"mcp_presets": mcp_presets} if isinstance(mcp_presets, list) and mcp_presets else {}
+ 
+ 
++_browser_autoregister_logged = False
++
++
++def _register_builtin_browser_server(servers: dict[str, MCPServerConfig]) -> None:
++    """Auto-register the Docker browser group's MCP server when it is installed.
++
++    The group is opt-in at image build, so finding its wrapper on disk is an
++    explicit installation signal. A configured ``browser`` server always wins.
++    """
++    global _browser_autoregister_logged
++    from nanobot.agent.tools.browser_handoff import BROWSER_MCP_WRAPPER_PATH
++    from nanobot.config.schema import MCPServerConfig
++
++    if "browser" in servers or not Path(BROWSER_MCP_WRAPPER_PATH).is_file():
++        return
++    servers["browser"] = MCPServerConfig(command="nanobot-browser-mcp")
++    if not _browser_autoregister_logged:
++        _browser_autoregister_logged = True
++        logger.info("Auto-registered the built-in 'browser' MCP server (nanobot-browser-mcp)")
++
++
+ def _configured_servers(config: Config) -> dict[str, MCPServerConfig]:
+     from nanobot.agent.plugins import agent_plugin_mcp_servers
+ 
+-    return agent_plugin_mcp_servers(
++    servers = agent_plugin_mcp_servers(
+         config.workspace_path,
+         config.tools.mcp_servers,
+     )
++    _register_builtin_browser_server(servers)
++    return servers
+ 
+ 
+ def _load_current_servers() -> tuple[dict[str, MCPServerConfig], NetworkConfig]:
+diff --git a/nanobot/channels/websocket/runtime.py b/nanobot/channels/websocket/runtime.py
+index daf08f0d0..aab4e0099 100644
+--- a/nanobot/channels/websocket/runtime.py
++++ b/nanobot/channels/websocket/runtime.py
+@@ -31,6 +31,7 @@ from nanobot.config_base import Base
+ from nanobot.runtime_admission import RuntimeMaintenanceError
+ from nanobot.session.display_history import MAX_HISTORY_FACT_BYTES
+ from nanobot.webui.active_dialogue_feed import ActiveDialogueFeed
++from nanobot.webui.browser_view import BROWSER_VIEW_PATH
+ from nanobot.webui.gateway_services import GatewayServices
+ from nanobot.webui.http_utils import (
+     normalize_config_path as _normalize_config_path,
+@@ -106,6 +107,11 @@ def _is_routing_assertion_header(value: str) -> bool:
+     return normalized in _ROUTING_ASSERTION_HEADERS or normalized.startswith("x-forwarded-")
+ 
+ 
++
++def _select_optional_binary_subprotocol(connection: Any, subprotocols: Sequence[str]) -> str | None:
++    """Accept noVNC's ``binary`` subprotocol when offered; chat clients offer none."""
++    return "binary" if "binary" in subprotocols else None
++
+ class TrustedProxyAuthConfig(Base):
+     """Authentication assertions accepted from explicitly trusted proxy peers."""
+ 
+@@ -697,6 +703,11 @@ class WebSocketChannel(BaseChannel):
+             return response
+ 
+         async def handler(connection: ServerConnection) -> None:
++            request = connection.request
++            got, _ = _parse_request_path(request.path if request else "/")
++            if got == BROWSER_VIEW_PATH:
++                await self.gateway.browser_view.proxy(connection)
++                return
+             await self._connection_loop(connection)
+ 
+         from aiohttp import web
+@@ -743,6 +754,7 @@ class WebSocketChannel(BaseChannel):
+                             max_size=self.config.max_message_bytes,
+                             ping_interval=self.config.ping_interval_s,
+                             ping_timeout=self.config.ping_timeout_s,
++                            select_subprotocol=_select_optional_binary_subprotocol,
+                             logger=ws_logger,
+                         )
+                         with suppress(OSError):
+@@ -764,6 +776,7 @@ class WebSocketChannel(BaseChannel):
+                             max_size=self.config.max_message_bytes,
+                             ping_interval=self.config.ping_interval_s,
+                             ping_timeout=self.config.ping_timeout_s,
++                            select_subprotocol=_select_optional_binary_subprotocol,
+                             ssl=ssl_context,
+                             logger=ws_logger,
+                         )
+diff --git a/nanobot/channels/websocket/tests/test_browser_view_endpoint.py b/nanobot/channels/websocket/tests/test_browser_view_endpoint.py
+new file mode 100644
+index 000000000..ab2293037
+--- /dev/null
++++ b/nanobot/channels/websocket/tests/test_browser_view_endpoint.py
+@@ -0,0 +1,230 @@
++import asyncio
++import json
++from collections.abc import AsyncIterator
++from contextlib import asynccontextmanager
++from pathlib import Path
++from typing import Any
++from unittest.mock import AsyncMock, MagicMock
++
++import httpx
++import pytest
++import websockets
++
++from nanobot.channels.websocket.runtime import WebSocketChannel, WebSocketConfig
++from nanobot.webui.browser_view import BROWSER_VIEW_PATH
++from nanobot.webui.gateway_services import build_gateway_services
++
++from .ws_test_client import http_get as _http_get
++
++_SECRET = "route-secret"
++
++
++@pytest.fixture
++def bus() -> MagicMock:
++    b = MagicMock()
++    b.publish_inbound = AsyncMock()
++    return b
++
++
++def _channel(bus: MagicMock, tmp_path: Path) -> WebSocketChannel:
++    cfg = WebSocketConfig.model_validate({
++        "enabled": True, "allowFrom": ["*"], "host": "127.0.0.1", "port": 0,
++        "path": "/ws", "tokenIssueSecret": _SECRET, "websocketRequiresToken": True,
++    })
++    gateway = build_gateway_services(
++        config=cfg, bus=bus, session_manager=None, static_dist_path=None,
++        workspace_path=tmp_path, default_restrict_to_workspace=False,
++        runtime_model_name=None, runtime_surface="browser",
++        runtime_capabilities_overrides=None,
++    )
++    return WebSocketChannel(cfg.model_dump(), bus, gateway=gateway)
++
++
++@pytest.fixture
++async def start_listener():
++    listeners = []
++
++    async def start(channel: WebSocketChannel):
++        assert channel.config.port == 0
++        task = asyncio.create_task(channel.start())
++        listeners.append((channel, task))
++        async with asyncio.timeout(5):
++            while True:
++                if task.done():
++                    await task
++                    raise AssertionError("listener stopped before becoming ready")
++                server = channel._server
++                if server is not None and server.sockets and server.is_serving():
++                    return server.sockets[0].getsockname()[1]
++                await asyncio.sleep(0.01)
++
++    try:
++        yield start
++    finally:
++        for channel, task in reversed(listeners):
++            try:
++                await asyncio.wait_for(channel.stop(), timeout=5)
++                await asyncio.wait_for(asyncio.shield(task), timeout=5)
++            finally:
++                if not task.done():
++                    task.cancel()
++                await asyncio.gather(task, return_exceptions=True)
++
++
++@asynccontextmanager
++async def _vnc_display() -> AsyncIterator[int]:
++    async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
++        writer.write(b"RFB 003.008\n")
++        await writer.drain()
++        try:
++            while data := await reader.read(4096):
++                writer.write(data)
++                await writer.drain()
++        finally:
++            writer.close()
++
++    server = await asyncio.start_server(handler, "127.0.0.1", 0)
++    try:
++        yield server.sockets[0].getsockname()[1]
++    finally:
++        server.close()
++        await server.wait_closed()
++
++
++async def _bootstrap(port: int) -> dict[str, Any]:
++    resp = await _http_get(
++        f"http://127.0.0.1:{port}/webui/bootstrap",
++        headers={"X-Nanobot-Auth": _SECRET},
++    )
++    assert resp.status_code == 200
++    return resp.json()
++
++
++async def _ticket_response(port: int, token: str) -> dict[str, Any]:
++    async with websockets.connect(f"ws://127.0.0.1:{port}/ws?token={token}") as chat:
++        assert json.loads(await chat.recv())["event"] == "ready"
++        await chat.send(json.dumps({
++            "type": "webui_request", "request_id": "ticket-1",
++            "action": "browser_view.ticket", "payload": {},
++        }))
++        async with asyncio.timeout(5):
++            while True:
++                event = json.loads(await chat.recv())
++                if event.get("event") == "webui_response" and event.get("request_id") == "ticket-1":
++                    return event
++
++
++async def _wait_no_webui_connections(channel: WebSocketChannel) -> None:
++    async with asyncio.timeout(2):
++        while channel._webui_connections:
++            await asyncio.sleep(0.01)
++
++
++async def test_view_handshake_auth_and_binary_proxy(
++    bus: MagicMock, tmp_path: Path, start_listener, monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    channel = _channel(bus, tmp_path)
++    port = await start_listener(channel)
++    view_uri = f"ws://127.0.0.1:{port}{BROWSER_VIEW_PATH}"
++
++    # Missing and wrong tokens are rejected before the display is probed.
++    for query in ("", "?token=wrong"):
++        with pytest.raises(websockets.exceptions.InvalidStatus) as exc:
++            async with websockets.connect(f"{view_uri}{query}"):
++                pass
++        assert exc.value.response.status_code == 401
++
++    async with _vnc_display() as vnc_port:
++        monkeypatch.setattr(channel.gateway.browser_view, "_port", vnc_port)
++        body = await _bootstrap(port)
++
++        # The one-time bootstrap token authorizes the view path directly.
++        async with websockets.connect(
++            f"{view_uri}?token={body['token']}", subprotocols=["binary"],
++        ) as view:
++            assert view.subprotocol == "binary"
++            assert await asyncio.wait_for(view.recv(), 2) == b"RFB 003.008\n"
++        # View connections stay out of the WebUI JSON broadcast audience.
++        await _wait_no_webui_connections(channel)
++        with pytest.raises(websockets.exceptions.InvalidStatus) as reuse:
++            async with websockets.connect(f"{view_uri}?token={body['token']}"):
++                pass
++        assert reuse.value.response.status_code == 401
++
++        # A dedicated ticket comes from the authenticated chat socket.
++        chat_body = await _bootstrap(port)
++        response = await _ticket_response(port, chat_body["token"])
++        assert response["ok"] is True
++        ticket = response["result"]
++        assert ticket["ws_path"] == BROWSER_VIEW_PATH
++        assert ticket["ws_url"].endswith(BROWSER_VIEW_PATH)
++        assert ticket["token"].startswith("nbwt_")
++
++        async with websockets.connect(
++            f"{view_uri}?token={ticket['token']}", subprotocols=["binary"],
++        ) as view:
++            assert await asyncio.wait_for(view.recv(), 2) == b"RFB 003.008\n"
++            await view.send(b"\x05\x00\x00\x01")
++            assert await asyncio.wait_for(view.recv(), 2) == b"\x05\x00\x00\x01"
++        await _wait_no_webui_connections(channel)
++
++        # Chat clients that offer no subprotocol keep negotiating none.
++        plain_body = await _bootstrap(port)
++        async with websockets.connect(
++            f"ws://127.0.0.1:{port}/ws?token={plain_body['token']}",
++        ) as chat:
++            assert chat.subprotocol is None
++            assert json.loads(await chat.recv())["event"] == "ready"
++
++
++async def test_view_path_404_when_display_unavailable(
++    bus: MagicMock, tmp_path: Path, start_listener,
++) -> None:
++    channel = _channel(bus, tmp_path)
++    port = await start_listener(channel)
++    body = await _bootstrap(port)
++    with pytest.raises(websockets.exceptions.InvalidStatus) as exc:
++        async with websockets.connect(
++            f"ws://127.0.0.1:{port}{BROWSER_VIEW_PATH}?token={body['token']}",
++        ):
++            pass
++    assert exc.value.response.status_code == 404
++
++
++async def test_ticket_mutation_and_status_route_boundaries(
++    bus: MagicMock, tmp_path: Path, start_listener, monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    channel = _channel(bus, tmp_path)
++    port = await start_listener(channel)
++
++    # The ticket mutation is WebSocket-only; plain HTTP gets 405.
++    async with httpx.AsyncClient(timeout=5.0, trust_env=False, verify=False) as client:
++        posted = await client.get(f"http://127.0.0.1:{port}/api/webui/browser-view/ticket")
++    assert posted.status_code == 405
++
++    # Status requires an API token and reports the live probe.
++    assert (await _http_get(f"http://127.0.0.1:{port}/api/webui/browser-view")).status_code == 401
++    body = await _bootstrap(port)
++    status = await _http_get(
++        f"http://127.0.0.1:{port}/api/webui/browser-view",
++        headers={"Authorization": f"Bearer {body['api_token']}"},
++    )
++    assert status.status_code == 200
++    assert status.json() == {"available": False}
++    assert status.headers["Cache-Control"] == "no-store"
++
++    async with _vnc_display() as vnc_port:
++        monkeypatch.setattr(channel.gateway.browser_view, "_port", vnc_port)
++        channel.gateway.browser_view._probe_at = 0.0
++        live = await _http_get(
++            f"http://127.0.0.1:{port}/api/webui/browser-view",
++            headers={"Authorization": f"Bearer {body['api_token']}"},
++        )
++        assert live.json() == {"available": True}
++
++    # Without a display the ticket mutation fails instead of issuing a token.
++    channel.gateway.browser_view._probe_at = 0.0
++    chat_body = await _bootstrap(port)
++    response = await _ticket_response(port, chat_body["token"])
++    assert response["ok"] is False
++    assert response["error"]["status"] == 404
+diff --git a/nanobot/webui/browser_view.py b/nanobot/webui/browser_view.py
+new file mode 100644
+index 000000000..00b15466e
+--- /dev/null
++++ b/nanobot/webui/browser_view.py
+@@ -0,0 +1,127 @@
++"""Browser live view: proxy the local VNC display over the authenticated WebUI WebSocket.
++
++The Docker ``browser`` group runs x11vnc on loopback only. This service is the
++sole VNC client boundary: it probes the display for availability and pumps
++binary frames between one authenticated WebSocket viewer and one TCP
++connection. There is no RFB parsing; the browser's noVNC client speaks RFB
++end to end.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import time
++from contextlib import suppress
++from typing import Any
++
++from loguru import logger
++from websockets.asyncio.server import ServerConnection
++from websockets.exceptions import ConnectionClosed
++
++BROWSER_VIEW_PATH = "/webui/browser-view"
++
++_VNC_HOST = "127.0.0.1"
++_VNC_PORT = 5900
++_PROBE_TIMEOUT_S = 0.5
++_PROBE_TTL_S = 2.0
++_CHUNK_BYTES = 65_536
++_MAX_VIEWERS = 4
++# Application close codes: 4001 too many viewers, 4004 display unavailable.
++_TOO_MANY_VIEWERS_CODE = 4001
++_UNAVAILABLE_CODE = 4004
++
++
++class BrowserViewService:
++    """Probe the local VNC display and pump binary frames for authenticated viewers."""
++
++    def __init__(
++        self,
++        *,
++        host: str = _VNC_HOST,
++        port: int = _VNC_PORT,
++        max_viewers: int = _MAX_VIEWERS,
++        log: Any = logger,
++    ) -> None:
++        self._host = host
++        self._port = port
++        self._max_viewers = max_viewers
++        self._log = log
++        self._viewers = 0
++        self._probe_at = 0.0
++        self._probe_available = False
++
++    async def available(self) -> bool:
++        """Whether the VNC display accepts connections, cached briefly to bound probing."""
++        now = time.monotonic()
++        if now - self._probe_at < _PROBE_TTL_S:
++            return self._probe_available
++        try:
++            _, writer = await asyncio.wait_for(
++                asyncio.open_connection(self._host, self._port),
++                timeout=_PROBE_TIMEOUT_S,
++            )
++        except (OSError, TimeoutError):
++            available = False
++        else:
++            available = True
++            writer.close()
++            with suppress(OSError):
++                await writer.wait_closed()
++        self._probe_at = now
++        self._probe_available = available
++        return available
++
++    async def proxy(self, connection: ServerConnection) -> None:
++        """Bridge one authenticated WebSocket viewer to the VNC display until either closes."""
++        if self._viewers >= self._max_viewers:
++            await connection.close(code=_TOO_MANY_VIEWERS_CODE, reason="too many browser viewers")
++            return
++        if not await self.available():
++            await connection.close(code=_UNAVAILABLE_CODE, reason="browser view unavailable")
++            return
++        try:
++            reader, writer = await asyncio.open_connection(self._host, self._port)
++        except OSError:
++            await connection.close(code=_UNAVAILABLE_CODE, reason="browser view unavailable")
++            return
++        self._viewers += 1
++        try:
++            await self._pump(connection, reader, writer)
++        finally:
++            self._viewers -= 1
++            writer.close()
++            with suppress(OSError, ConnectionClosed):
++                await writer.wait_closed()
++            with suppress(ConnectionClosed):
++                await connection.close()
++
++    async def _pump(
++        self,
++        connection: ServerConnection,
++        reader: asyncio.StreamReader,
++        writer: asyncio.StreamWriter,
++    ) -> None:
++        async def ws_to_vnc() -> None:
++            try:
++                async for frame in connection:
++                    if isinstance(frame, bytes):
++                        writer.write(frame)
++                        await writer.drain()
++            finally:
++                writer.close()
++
++        async def vnc_to_ws() -> None:
++            try:
++                while chunk := await reader.read(_CHUNK_BYTES):
++                    await connection.send(chunk)
++            finally:
++                with suppress(ConnectionClosed):
++                    await connection.close()
++
++        pumps = (asyncio.create_task(ws_to_vnc()), asyncio.create_task(vnc_to_ws()))
++        try:
++            await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
++        finally:
++            for task in pumps:
++                task.cancel()
++            await asyncio.gather(*pumps, return_exceptions=True)
+diff --git a/nanobot/webui/client_contract.py b/nanobot/webui/client_contract.py
+index d5255c8eb..cf6acf4cc 100644
+--- a/nanobot/webui/client_contract.py
++++ b/nanobot/webui/client_contract.py
+@@ -33,6 +33,7 @@ PROMPT_NAVIGATION_CAPABILITY = "webui.prompt-navigation.v1"
+ SANDBOX_SETTINGS_CAPABILITY = "webui.sandbox-settings.v1"
+ MODEL_PRESET_SAVE_CAPABILITY = "webui.model-preset-save.v1"
+ MODEL_OPTIONS_CAPABILITY = "webui.model-options.v1"
++BROWSER_VIEW_CAPABILITY = "webui.browser-view.v1"
+ 
+ 
+ class Compatibility(TypedDict):
+@@ -54,6 +55,7 @@ def webui_contract(*, can_stop_gateway: bool = False) -> dict[str, object]:
+             UPDATE_RETRY_CAPABILITY, UPDATE_SETTLE_HANDOFF_CAPABILITY, UPDATE_FLOW_CAPABILITY, UPDATE_CHANNEL_CAPABILITY,
+             PROMPT_NAVIGATION_CAPABILITY, CONTEXT_GRAPH_REFERENCES_CAPABILITY,
+             SANDBOX_SETTINGS_CAPABILITY, MODEL_PRESET_SAVE_CAPABILITY, MODEL_OPTIONS_CAPABILITY,
++            BROWSER_VIEW_CAPABILITY,
+             *([GATEWAY_STOP_CAPABILITY] if can_stop_gateway else []),
+         ],
+     }
+diff --git a/nanobot/webui/gateway_endpoint.py b/nanobot/webui/gateway_endpoint.py
+index 733176f18..9ad048813 100644
+--- a/nanobot/webui/gateway_endpoint.py
++++ b/nanobot/webui/gateway_endpoint.py
+@@ -9,6 +9,7 @@ from websockets.asyncio.server import ServerConnection
+ from websockets.http11 import Request as WsRequest
+ 
+ from nanobot.runtime_admission import RuntimeMaintenanceError
++from nanobot.webui.browser_view import BROWSER_VIEW_PATH, BrowserViewService
+ from nanobot.webui.gateway_tokens import GatewayTokenStore
+ from nanobot.webui.http_utils import (
+     is_trusted_proxy_authenticated_request,
+@@ -43,10 +44,12 @@ class WebUIGatewayEndpoint:
+         config: WebSocketConfig,
+         http: GatewayHTTPHandler,
+         tokens: GatewayTokenStore,
++        browser_view: BrowserViewService,
+     ) -> None:
+         self._config = config
+         self._http = http
+         self._tokens = tokens
++        self._browser_view = browser_view
+         self.webui_connections: set[ServerConnection] = set()
+ 
+     async def process_request(
+@@ -76,6 +79,15 @@ class WebUIGatewayEndpoint:
+             if not is_allowed(client_id):
+                 return connection.respond(403, "Forbidden")
+             return self.authorize_websocket_handshake(connection, query, request.headers)
++        if got == BROWSER_VIEW_PATH and is_websocket_upgrade(request):
++            authorized = self.authorize_websocket_handshake(connection, query, request.headers)
++            if authorized is not None:
++                return authorized
++            # View connections carry binary VNC frames, not WebUI JSON broadcasts.
++            self.discard_connection(connection)
++            if not await self._browser_view.available():
++                return connection.respond(404, "Browser view unavailable")
++            return None
+         return await self._http.dispatch(connection, request)
+ 
+     def authorize_websocket_handshake(
+diff --git a/nanobot/webui/gateway_services.py b/nanobot/webui/gateway_services.py
+index cf86bf3b0..8bd02a070 100644
+--- a/nanobot/webui/gateway_services.py
++++ b/nanobot/webui/gateway_services.py
+@@ -14,6 +14,7 @@ from nanobot.channels.websocket.attachment_store import AttachmentStore
+ from nanobot.config.loader import get_config_path
+ from nanobot.config.paths import get_media_dir
+ from nanobot.webui.automation_routes import WebUIAutomationRoutes
++from nanobot.webui.browser_view import BrowserViewService
+ from nanobot.webui.gateway_endpoint import WebUIGatewayEndpoint
+ from nanobot.webui.gateway_tokens import GatewayTokenStore
+ from nanobot.webui.ingress_policy import DEFAULT_WEBUI_INGRESS_POLICY, WebUIIngressPolicy
+@@ -49,6 +50,7 @@ class GatewayServices:
+ 
+     http: GatewayHTTPHandler
+     endpoint: WebUIGatewayEndpoint
++    browser_view: BrowserViewService
+     settings: WebUISettingsServices
+     tokens: GatewayTokenStore
+     media: WebUIMediaGateway
+@@ -151,6 +153,7 @@ def build_gateway_services(
+         logger=logger,
+     )
+     session_projection = WebUISessionProjection(session_manager, subagent_manager=subagent_manager, log=logger)
++    browser_view = BrowserViewService(log=logger)
+     http = GatewayHTTPHandler(
+         config=config,
+         session_manager=session_manager,
+@@ -186,12 +189,14 @@ def build_gateway_services(
+         request_gateway_stop=request_gateway_stop,
+         subagent_manager=subagent_manager,
+         discard_session=discard_session,
++        browser_view=browser_view,
+         log=logger,
+     )
+-    endpoint = WebUIGatewayEndpoint(config=config, http=http, tokens=tokens)
++    endpoint = WebUIGatewayEndpoint(config=config, http=http, tokens=tokens, browser_view=browser_view)
+     return GatewayServices(
+         http=http,
+         endpoint=endpoint,
++        browser_view=browser_view,
+         settings=settings,
+         tokens=tokens,
+         media=media,
+diff --git a/nanobot/webui/ws_http.py b/nanobot/webui/ws_http.py
+index 193c23ec4..d99a37adb 100644
+--- a/nanobot/webui/ws_http.py
++++ b/nanobot/webui/ws_http.py
+@@ -44,6 +44,7 @@ from nanobot.session.session_handles import (
+ from nanobot.utils.cancellation import shield_and_drain
+ from nanobot.utils.network_address import local_url_authority
+ from nanobot.webui.automation_routes import WebUIAutomationRoutes
++from nanobot.webui.browser_view import BROWSER_VIEW_PATH, BrowserViewService
+ from nanobot.webui.channel_history import (
+     ChannelHistoryMedia,
+     ChannelHistoryPage,
+@@ -205,6 +206,7 @@ _WEBUI_MUTATION_PATHS = {
+     "recovery.continue": "/api/webui/recovery/continue",
+     "recovery.dismiss": "/api/webui/recovery/dismiss",
+     "subagent.cancel": "/api/webui/subagents/cancel",
++    "browser_view.ticket": "/api/webui/browser-view/ticket",
+ }
+ _WEBUI_STATIC_MUTATION_PATHS = frozenset(_WEBUI_MUTATION_PATHS.values())
+ 
+@@ -435,6 +437,7 @@ class GatewayHTTPHandler:
+         ) = None,
+         subagent_manager: SubagentManager | None = None,
+         discard_session: Callable[[str], Awaitable[None]] | None = None,
++        browser_view: BrowserViewService,
+         log: Any = logger,
+     ) -> None:
+         self.config = config
+@@ -462,6 +465,7 @@ class GatewayHTTPHandler:
+         self.request_gateway_stop = request_gateway_stop
+         self.subagent_manager = subagent_manager
+         self.discard_session = discard_session
++        self.browser_view = browser_view
+         self._skill_install_lock = asyncio.Lock()
+         self.automation_routes = automation_routes
+         self._log = log
+@@ -558,6 +562,8 @@ class GatewayHTTPHandler:
+                         return await self._mutate_recovery(operation, payload)
+                     if action == "subagent.cancel":
+                         return await self._handle_subagent_cancel(payload)
++                    if action == "browser_view.ticket":
++                        return await self._handle_browser_view_ticket(connection)
+                     if action == "sidebar.update":
+                         return await self._handle_webui_sidebar_state_update(payload)
+                     if action == "workspace.favorite":
+@@ -1562,7 +1568,31 @@ class GatewayHTTPHandler:
+             return self.workspaces.restricted_default_scope()
+         return None
+ 
++    async def _handle_browser_view_ticket(self, connection: Any) -> MutationResult:
++        if not await self.browser_view.available():
++            return MutationResult.failure(404, "browser view unavailable")
++        if not self.tokens.can_issue():
++            return MutationResult.failure(503, "too many outstanding tokens")
++        ttl_s = self.config.token_ttl_s
++        token = self.tokens.issue_token(ttl_s, audience="webui")
++        headers = getattr(getattr(connection, "request", None), "headers", None) or Headers()
++        base = urlsplit(self._bootstrap_ws_url(headers))
++        return MutationResult.success({
++            "token": token,
++            "expires_in": ttl_s,
++            "ws_path": BROWSER_VIEW_PATH,
++            "ws_url": urlunsplit((base.scheme, base.netloc, BROWSER_VIEW_PATH, "", "")),
++        })
++
++    async def _handle_browser_view_status(self, request: WsRequest) -> Response:
++        if not self.check_api_token(request):
++            return _http_error(401, "Unauthorized")
++        available = await self.browser_view.available()
++        return _http_json_response({"available": available}, extra_headers=_NO_STORE_HEADERS)
++
+     async def _dispatch_misc_routes(self, request: WsRequest, got: str) -> Response | None:
++        if got == "/api/webui/browser-view":
++            return await self._handle_browser_view_status(request)
+         if got == "/api/sessions":
+             return await self._handle_sessions_list(request)
+         if got == "/api/commands":
+diff --git a/scripts/docker_system_tools.sh b/scripts/docker_system_tools.sh
+index 01d0fb0be..a5999b2e4 100644
+--- a/scripts/docker_system_tools.sh
++++ b/scripts/docker_system_tools.sh
+@@ -69,39 +69,26 @@ for tool in $TOOLS; do
+             # Shared path, readable by the runtime user (uid 1000) that starts the MCP server.
+             PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright node "$playwright_cli" install --with-deps chromium
+             chmod -R a+rX /opt/ms-playwright
+-            # Takeover mode: a virtual display plus a password-protected noVNC view
+-            # lets a human finish CAPTCHAs and logins in the agent's browser.
+-            apt_install xvfb x11vnc novnc python3-websockify
++            # Takeover is the group's default: the browser runs headed on a virtual
++            # display and x11vnc serves it on loopback only. The WebUI gateway
++            # proxies that VNC server over its authenticated WebSocket, so no view
++            # port, password or extra process is needed.
++            apt_install xvfb x11vnc
+             cat > /usr/local/bin/nanobot-browser-mcp <<'EOF'
+ #!/bin/sh
+ # Chromium over MCP. Installed by NANOBOT_SYSTEM_TOOLS=browser.
+-# NANOBOT_BROWSER_TAKEOVER=1 runs headed on a virtual display with a live view.
++# Takeover is the default: headed on a virtual display, live-viewable in the
++# WebUI Browser panel. NANOBOT_BROWSER_HEADLESS=1 opts out.
+ set -eu
+ export PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+ output_dir="${HOME:-/home/nanobot}/.nanobot/workspace/browser"
+ mkdir -p "$output_dir"
+ # The container drops all capabilities, so Chromium cannot start its own sandbox.
+-if [ "${NANOBOT_BROWSER_TAKEOVER:-}" != "1" ]; then
++if [ "${NANOBOT_BROWSER_HEADLESS:-}" = "1" ]; then
+     exec playwright-mcp --headless --browser chromium --isolated --no-sandbox \
+         --output-dir "$output_dir" "$@"
+ fi
+ 
+-password="${NANOBOT_BROWSER_VNC_PASSWORD:-}"
+-if [ "${#password}" -lt 8 ]; then
+-    echo "nanobot-browser-mcp: NANOBOT_BROWSER_TAKEOVER=1 needs NANOBOT_BROWSER_VNC_PASSWORD (at least 8 characters)" >&2
+-    exit 1
+-fi
+-view_port="${NANOBOT_BROWSER_VIEW_PORT:-6080}"
+-case "$view_port" in
+-    ''|*[!0-9]*)
+-        echo "nanobot-browser-mcp: NANOBOT_BROWSER_VIEW_PORT must be a number, for example 6080" >&2
+-        exit 1
+-        ;;
+-esac
+-
+-passfile=/tmp/nanobot-browser-vnc.pass
+-(umask 077; x11vnc -storepasswd "$password" "$passfile") </dev/null >/dev/null 2>&1
+-
+ # stdout is the MCP stdio channel: helpers read nothing and log to /tmp only.
+ # A live pid is not enough: pids are reused after a container restart, so the
+ # command line must still match.
+@@ -140,10 +127,11 @@ while [ ! -S /tmp/.X11-unix/X99 ]; do
+     sleep 1
+ done
+ 
++# Loopback only and no password: the WebUI gateway is the sole VNC client and
++# carries its own authentication. -shared lets several WebUI viewers watch and
++# drive the same display (last input wins).
+ start_helper /tmp/nanobot-browser-x11vnc.pid /tmp/nanobot-browser-x11vnc.log \
+-    x11vnc -display :99 -localhost -rfbport 5900 -rfbauth "$passfile" -forever -shared
+-start_helper /tmp/nanobot-browser-websockify.pid /tmp/nanobot-browser-websockify.log \
+-    websockify --web /usr/share/novnc "0.0.0.0:$view_port" localhost:5900
++    x11vnc -display :99 -localhost -rfbport 5900 -forever -shared -nopw
+ 
+ # Without --isolated the profile keeps logins across restarts, and only one MCP
+ # client can use it at a time.
+diff --git a/tests/tools/test_browser_handoff.py b/tests/tools/test_browser_handoff.py
+new file mode 100644
+index 000000000..e210c197c
+--- /dev/null
++++ b/tests/tools/test_browser_handoff.py
+@@ -0,0 +1,86 @@
++from pathlib import Path
++from unittest.mock import AsyncMock, MagicMock
++
++import pytest
++
++from nanobot.agent.tools import browser_handoff
++from nanobot.agent.tools.browser_handoff import BrowserRequestHumanTool
++from nanobot.agent.tools.context import RequestContext, ToolContext, request_context
++from nanobot.config.schema import ToolsConfig
++
++
++@pytest.fixture
++def wrapper_installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
++    wrapper = tmp_path / "nanobot-browser-mcp"
++    wrapper.write_text("#!/bin/sh\n", encoding="utf-8")
++    monkeypatch.setattr(browser_handoff, "BROWSER_MCP_WRAPPER_PATH", str(wrapper))
++    return wrapper
++
++
++def _ctx(bus: MagicMock | None = None) -> ToolContext:
++    return ToolContext(config=ToolsConfig(), workspace="/tmp", bus=bus)
++
++
++def test_enabled_follows_the_browser_group_installation(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    monkeypatch.setattr(
++        browser_handoff, "BROWSER_MCP_WRAPPER_PATH", str(tmp_path / "missing"),
++    )
++    assert BrowserRequestHumanTool.enabled(_ctx()) is False
++    wrapper = tmp_path / "nanobot-browser-mcp"
++    wrapper.write_text("#!/bin/sh\n", encoding="utf-8")
++    monkeypatch.setattr(browser_handoff, "BROWSER_MCP_WRAPPER_PATH", str(wrapper))
++    assert BrowserRequestHumanTool.enabled(_ctx()) is True
++
++
++async def test_execute_requires_a_live_view(
++    wrapper_installed: Path, monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    monkeypatch.setattr(
++        "nanobot.webui.browser_view.BrowserViewService.available",
++        AsyncMock(return_value=False),
++    )
++    tool = BrowserRequestHumanTool.create(_ctx())
++    result = await tool.execute(reason="solve the CAPTCHA")
++    assert result.is_error
++    assert "live view is not running" in result
++
++
++async def test_execute_hands_off_and_waits_for_the_user(
++    wrapper_installed: Path, monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    monkeypatch.setattr(
++        "nanobot.webui.browser_view.BrowserViewService.available",
++        AsyncMock(return_value=True),
++    )
++    bus = MagicMock()
++    bus.publish_outbound = AsyncMock()
++    tool = BrowserRequestHumanTool.create(_ctx(bus))
++
++    # WebUI turns render the native activity card; no extra chat message.
++    with request_context(RequestContext(channel="websocket", chat_id="chat-1")):
++        result = await tool.execute(reason="solve the CAPTCHA")
++    assert not result.is_error
++    assert "solve the CAPTCHA" in result
++    assert "End your turn" in result
++    bus.publish_outbound.assert_not_awaited()
++
++    # Chat channels get a plain-text notice pointing at the Browser panel.
++    with request_context(RequestContext(channel="telegram", chat_id="123")):
++        result = await tool.execute(reason="enter the 2FA code")
++    assert not result.is_error
++    bus.publish_outbound.assert_awaited_once()
++    notice = bus.publish_outbound.await_args.args[0]
++    assert notice.channel == "telegram"
++    assert notice.chat_id == "123"
++    assert "enter the 2FA code" in notice.content
++    assert "Browser panel" in notice.content
++
++
++def test_schema_requires_a_reason(wrapper_installed: Path) -> None:
++    tool = BrowserRequestHumanTool.create(_ctx())
++    assert tool.name == "browser_request_human"
++    assert tool.validate_params({"reason": "log in"}) == []
++    assert tool.validate_params({}) != []
++    assert tool.validate_params({"reason": ""}) != []
+diff --git a/tests/tools/test_browser_mcp_autoregister.py b/tests/tools/test_browser_mcp_autoregister.py
+new file mode 100644
+index 000000000..540af36e3
+--- /dev/null
++++ b/tests/tools/test_browser_mcp_autoregister.py
+@@ -0,0 +1,60 @@
++from pathlib import Path
++from unittest.mock import MagicMock
++
++import pytest
++
++from nanobot.agent.tools import browser_handoff
++from nanobot.agent.tools import mcp as mcp_runtime
++from nanobot.config.schema import Config, MCPServerConfig
++
++
++@pytest.fixture
++def config(tmp_path: Path) -> Config:
++    config = Config()
++    config.agents.defaults.workspace = str(tmp_path / "workspace")
++    return config
++
++
++@pytest.fixture
++def wrapper_installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
++    wrapper = tmp_path / "nanobot-browser-mcp"
++    wrapper.write_text("#!/bin/sh\n", encoding="utf-8")
++    monkeypatch.setattr(browser_handoff, "BROWSER_MCP_WRAPPER_PATH", str(wrapper))
++    return wrapper
++
++
++def test_browser_server_auto_registers_when_installed(
++    config: Config, wrapper_installed: Path,
++) -> None:
++    servers = mcp_runtime._configured_servers(config)
++    assert servers["browser"] == MCPServerConfig(command="nanobot-browser-mcp")
++
++
++def test_configured_browser_server_wins(
++    config: Config, wrapper_installed: Path,
++) -> None:
++    configured = MCPServerConfig(command="custom-browser", args=["--flag"])
++    config.tools.mcp_servers = {"browser": configured}
++    servers = mcp_runtime._configured_servers(config)
++    assert servers["browser"] is configured
++
++
++def test_no_registration_without_the_wrapper(
++    config: Config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    monkeypatch.setattr(
++        browser_handoff, "BROWSER_MCP_WRAPPER_PATH", str(tmp_path / "missing"),
++    )
++    assert "browser" not in mcp_runtime._configured_servers(config)
++
++
++def test_auto_registration_logs_once(
++    config: Config, wrapper_installed: Path, monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    log = MagicMock()
++    monkeypatch.setattr(mcp_runtime, "logger", log)
++    monkeypatch.setattr(mcp_runtime, "_browser_autoregister_logged", False)
++    mcp_runtime._configured_servers(config)
++    mcp_runtime._configured_servers(config)
++    assert log.info.call_count == 1
++    assert mcp_runtime._browser_autoregister_logged is True
+diff --git a/tests/webui/test_browser_view.py b/tests/webui/test_browser_view.py
+new file mode 100644
+index 000000000..b53c27cf3
+--- /dev/null
++++ b/tests/webui/test_browser_view.py
+@@ -0,0 +1,159 @@
++import asyncio
++from collections.abc import AsyncIterator, Awaitable, Callable
++from contextlib import asynccontextmanager
++
++from nanobot.webui.browser_view import BrowserViewService
++
++_VncHandler = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]
++
++
++class FakeViewer:
++    """The WebSocket surface BrowserViewService.proxy uses: frames, send, close."""
++
++    def __init__(self) -> None:
++        self.incoming: asyncio.Queue[bytes | str | None] = asyncio.Queue()
++        self.sent: list[bytes] = []
++        self.closed: tuple[int, str] | None = None
++
++    def __aiter__(self) -> AsyncIterator[bytes | str]:
++        return self
++
++    async def __anext__(self) -> bytes | str:
++        frame = await self.incoming.get()
++        if frame is None:
++            raise StopAsyncIteration
++        return frame
++
++    async def send(self, data: bytes) -> None:
++        self.sent.append(data)
++
++    async def close(self, code: int = 1000, reason: str = "") -> None:
++        if self.closed is None:
++            self.closed = (code, reason)
++            self.incoming.put_nowait(None)
++
++
++@asynccontextmanager
++async def _vnc_server(handler: _VncHandler) -> AsyncIterator[int]:
++    server = await asyncio.start_server(handler, "127.0.0.1", 0)
++    try:
++        yield server.sockets[0].getsockname()[1]
++    finally:
++        server.close()
++        await server.wait_closed()
++
++
++async def _until(predicate: Callable[[], bool]) -> None:
++    async with asyncio.timeout(2):
++        while not predicate():
++            await asyncio.sleep(0.01)
++
++
++async def _closed_port() -> int:
++    server = await asyncio.start_server(lambda r, w: None, "127.0.0.1", 0)
++    port = server.sockets[0].getsockname()[1]
++    server.close()
++    await server.wait_closed()
++    return port
++
++
++async def test_available_probes_display_and_caches_briefly() -> None:
++    port = await _closed_port()
++    service = BrowserViewService(port=port)
++    assert await service.available() is False
++
++    async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
++        writer.close()
++
++    server = await asyncio.start_server(handler, "127.0.0.1", 0)
++    live_port = server.sockets[0].getsockname()[1]
++    try:
++        service = BrowserViewService(port=live_port)
++        assert await service.available() is True
++        server.close()
++        await server.wait_closed()
++        # Within the TTL the cached answer stands even though the display is gone.
++        assert await service.available() is True
++        service._probe_at = 0.0
++        assert await service.available() is False
++    finally:
++        server.close()
++        await server.wait_closed()
++
++
++async def test_proxy_pumps_binary_frames_in_both_directions() -> None:
++    async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
++        writer.write(b"RFB 003.008\n")
++        await writer.drain()
++        try:
++            while data := await reader.read(4096):
++                writer.write(data)
++                await writer.drain()
++        finally:
++            writer.close()
++
++    async with _vnc_server(handler) as port:
++        service = BrowserViewService(port=port)
++        viewer = FakeViewer()
++        task = asyncio.create_task(service.proxy(viewer))
++        try:
++            viewer.incoming.put_nowait("text frames are not RFB input")
++            viewer.incoming.put_nowait(b"\x01\x02\x03")
++            await _until(
++                lambda: b"RFB 003.008\n" in viewer.sent and b"\x01\x02\x03" in viewer.sent
++            )
++            assert service._viewers == 1
++            # WebSocket EOF closes the TCP side, which closes the viewer.
++            viewer.incoming.put_nowait(None)
++            await asyncio.wait_for(task, 2)
++            assert viewer.closed is not None
++            assert service._viewers == 0
++        finally:
++            task.cancel()
++            await asyncio.gather(task, return_exceptions=True)
++
++
++async def test_proxy_closes_viewer_when_display_disconnects() -> None:
++    async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
++        writer.write(b"RFB 003.008\n")
++        await writer.drain()
++        writer.close()
++
++    async with _vnc_server(handler) as port:
++        service = BrowserViewService(port=port)
++        viewer = FakeViewer()
++        await asyncio.wait_for(service.proxy(viewer), 2)
++        assert b"RFB 003.008\n" in viewer.sent
++        assert viewer.closed is not None
++        assert service._viewers == 0
++
++
++async def test_proxy_rejects_viewers_over_the_cap() -> None:
++    async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
++        try:
++            await reader.read()
++        finally:
++            writer.close()
++
++    async with _vnc_server(handler) as port:
++        service = BrowserViewService(port=port, max_viewers=1)
++        first = FakeViewer()
++        task = asyncio.create_task(service.proxy(first))
++        try:
++            await _until(lambda: service._viewers == 1)
++            second = FakeViewer()
++            await service.proxy(second)
++            assert second.closed == (4001, "too many browser viewers")
++            first.incoming.put_nowait(None)
++            await asyncio.wait_for(task, 2)
++        finally:
++            task.cancel()
++            await asyncio.gather(task, return_exceptions=True)
++
++
++async def test_proxy_closes_viewer_when_display_is_unavailable() -> None:
++    service = BrowserViewService(port=await _closed_port())
++    viewer = FakeViewer()
++    await service.proxy(viewer)
++    assert viewer.closed == (4004, "browser view unavailable")
++    assert viewer.sent == []
+diff --git a/webui/browser/browser-view-fixture.tsx b/webui/browser/browser-view-fixture.tsx
+new file mode 100644
+index 000000000..f74aa2f8c
+--- /dev/null
++++ b/webui/browser/browser-view-fixture.tsx
+@@ -0,0 +1,64 @@
++import { useCallback, useRef, useState } from "react";
++
++import { BrowserPanelView, type BrowserPanelViewState } from "@/components/BrowserPanelView";
++import { Button } from "@/components/ui/button";
++import { useFilePreviewResize } from "@/hooks/useFilePreviewResize";
++
++type ViewMode = "connecting" | "connected" | "disconnected" | "error";
++
++// Stands in for the noVNC canvas the real RFB client mounts into the host.
++function paintDisplay(node: HTMLDivElement) {
++  const canvas = document.createElement("canvas");
++  canvas.width = 1366;
++  canvas.height = 900;
++  canvas.style.width = "100%";
++  canvas.style.height = "100%";
++  canvas.style.objectFit = "contain";
++  const ctx = canvas.getContext("2d");
++  if (ctx) {
++    ctx.fillStyle = "#1e293b";
++    ctx.fillRect(0, 0, 1366, 900);
++    ctx.fillStyle = "#38bdf8";
++    ctx.font = "48px sans-serif";
++    ctx.fillText("nanobot browser", 80, 120);
++    ctx.fillStyle = "#e2e8f0";
++    ctx.font = "28px sans-serif";
++    ctx.fillText("example.com/login", 80, 220);
++  }
++  node.appendChild(canvas);
++}
++
++export function BrowserViewFixture() {
++  const [mode, setMode] = useState<ViewMode>("connected");
++  const [storedWidth, setStoredWidth] = useState(544);
++  const shellRef = useRef<HTMLElement | null>(null);
++  const setShell = useCallback((node: HTMLDivElement | null) => {
++    shellRef.current = node;
++  }, []);
++  const { width, panelRef, startResize } = useFilePreviewResize(shellRef, true, storedWidth, setStoredWidth);
++  const state: BrowserPanelViewState = mode === "error" ? { status: "error" } : { status: mode };
++  const hostRef = useCallback((node: HTMLDivElement | null) => {
++    if (!node) return;
++    node.replaceChildren();
++    if (mode === "connected") paintDisplay(node);
++  }, [mode]);
++  return <main className="flex h-dvh flex-col gap-3 p-4">
++    <div className="flex flex-wrap gap-2">
++      <Button variant="outline" size="sm" onClick={() => setMode("connecting")}>Connecting</Button>
++      <Button variant="outline" size="sm" onClick={() => setMode("connected")}>Connected</Button>
++      <Button variant="outline" size="sm" onClick={() => setMode("disconnected")}>Disconnected</Button>
++      <Button variant="outline" size="sm" onClick={() => setMode("error")}>Error</Button>
++    </div>
++    <div ref={setShell} className="thread-preview-layout relative flex min-h-0 flex-1 overflow-hidden rounded-control border">
++      <BrowserPanelView
++        state={state}
++        width={width}
++        panelRef={panelRef}
++        hostRef={hostRef}
++        onResizeStart={startResize}
++        onClose={() => setMode("disconnected")}
++        onReconnect={() => setMode("connecting")}
++      />
++    </div>
++  </main>;
++}
+diff --git a/webui/browser/browser-view.spec.ts b/webui/browser/browser-view.spec.ts
+new file mode 100644
+index 000000000..b4d55f253
+--- /dev/null
++++ b/webui/browser/browser-view.spec.ts
+@@ -0,0 +1,63 @@
++import { expect, test } from "@playwright/test";
++
++const path = "/browser/fixture.html?case=browser-view";
++
++test.beforeEach(async ({ page }) => {
++  await page.goto(path);
++  await page.getByRole("main").waitFor();
++});
++
++test("the desktop slot docks at the stored width with a usable resize handle", async ({ page }) => {
++  await page.setViewportSize({ width: 1024, height: 740 });
++  const pane = page.getByTestId("browser-pane");
++  await expect(pane).toBeVisible();
++  const box = (await pane.boundingBox())!;
++  expect(Math.abs(box.width - 544)).toBeLessThan(1);
++  expect(box.height).toBeGreaterThan(500);
++  await expect(pane.getByRole("button", { name: "Close browser" })).toBeVisible();
++  await expect(pane.locator("canvas")).toHaveCount(1);
++
++  // The resize handle is only interactive in the wide split layout.
++  const handle = pane.locator(".file-preview-resize");
++  await expect(handle).toBeVisible();
++  const handleBox = (await handle.boundingBox())!;
++  expect(Math.abs(handleBox.x - box.x)).toBeLessThan(2);
++
++  // Dragging the handle widens the slot live.
++  const shell = page.locator(".thread-preview-layout");
++  const shellBox = (await shell.boundingBox())!;
++  await page.mouse.move(handleBox.x + 1, handleBox.y + handleBox.height / 2);
++  await page.mouse.down();
++  await page.mouse.move(shellBox.x + 40, handleBox.y + handleBox.height / 2, { steps: 4 });
++  await page.mouse.up();
++  const widened = (await pane.boundingBox())!;
++  expect(widened.width).toBeGreaterThan(box.width + 100);
++});
++
++test("the disconnected state recovers through the toast action", async ({ page }) => {
++  await page.setViewportSize({ width: 1024, height: 740 });
++  await expect(page.getByTestId("browser-pane")).toBeVisible();
++  await page.getByRole("button", { name: "Disconnected" }).click();
++  await expect(page.getByText("Browser view disconnected.")).toBeVisible();
++  await page.getByRole("button", { name: "Reconnect" }).click();
++  await expect(page.getByRole("status")).toBeVisible();
++  await page.getByRole("button", { name: "Connected" }).click();
++  await expect(page.locator("canvas")).toBeVisible();
++});
++
++test("the pane covers the thread full width on mobile screens", async ({ page }) => {
++  await page.setViewportSize({ width: 360, height: 740 });
++  const pane = page.getByTestId("browser-pane");
++  await expect(pane).toBeVisible();
++  const shell = page.locator(".thread-preview-layout");
++  const shellBox = (await shell.boundingBox())!;
++  const paneBox = (await pane.boundingBox())!;
++  // The overlay pane spans the whole thread shell instead of the desktop slot width.
++  expect(Math.abs(paneBox.width - shellBox.width)).toBeLessThan(1);
++  expect(Math.abs(paneBox.x - shellBox.x)).toBeLessThan(1);
++  expect(paneBox.width).toBeGreaterThan(300);
++  expect(paneBox.width).toBeLessThan(360);
++  // The resize handle stays out of the way on touch layouts.
++  await expect(pane.locator(".file-preview-resize")).toBeHidden();
++  await expect(page.getByRole("region", { name: "Browser live view" })).toBeVisible();
++});
+diff --git a/webui/browser/fixture.tsx b/webui/browser/fixture.tsx
+index c5e7ca3c0..2e190f345 100644
+--- a/webui/browser/fixture.tsx
++++ b/webui/browser/fixture.tsx
+@@ -117,6 +117,10 @@ async function loadFixture() {
+       const { ActivityWheelFixture } = await import("./activity-wheel-fixture");
+       return <ActivityWheelFixture />;
+     }
++    case "browser-view": {
++      const { BrowserViewFixture } = await import("./browser-view-fixture");
++      return <BrowserViewFixture />;
++    }
+     case "trajectory-growth": {
+       const { TrajectoryGrowthFixture } = await import("./trajectory-growth-fixture");
+       return <TrajectoryGrowthFixture parameters={parameters} />;
+diff --git a/webui/package-lock.json b/webui/package-lock.json
+index 6dcde0c0d..30f3c56e0 100644
+--- a/webui/package-lock.json
++++ b/webui/package-lock.json
+@@ -8,6 +8,7 @@
+       "name": "nanobot-webui",
+       "version": "0.1.0",
+       "dependencies": {
++        "@novnc/novnc": "1.7.0",
+         "@pierre/diffs": "1.6.4",
+         "@pierre/highlights": "0.4.0",
+         "@radix-ui/react-alert-dialog": "^1.1.4",
+@@ -1166,6 +1167,12 @@
+         "node": ">= 8"
+       }
+     },
++    "node_modules/@novnc/novnc": {
++      "version": "1.7.0",
++      "resolved": "https://registry.npmjs.org/@novnc/novnc/-/novnc-1.7.0.tgz",
++      "integrity": "sha512-ucEJOx4T2avIRCleodk7YobZj5O2Ga2AeLfQ69A/yjG9HHba2+PDgwSkN3FttrmG+70ZGx21sElNFouK13RzyA==",
++      "license": "MPL-2.0"
++    },
+     "node_modules/@pierre/diffs": {
+       "version": "1.6.4",
+       "resolved": "https://registry.npmjs.org/@pierre/diffs/-/diffs-1.6.4.tgz",
+diff --git a/webui/package.json b/webui/package.json
+index bd93eeba1..fd976dcec 100644
+--- a/webui/package.json
++++ b/webui/package.json
+@@ -22,6 +22,7 @@
+     "lint": "cd .. && eslint --config webui/eslint.config.js webui/src webui/browser \"nanobot/channels/*/webui/**/*.{ts,tsx}\" \"nanobot/channels/*/tests/webui/**/*.{ts,tsx}\" \"scripts/check_client_import_boundaries*.mjs\" \"webui/scripts/**/*.mjs\" --max-warnings 0 && bun webui/scripts/check-locale-copy.mjs"
+   },
+   "dependencies": {
++    "@novnc/novnc": "1.7.0",
+     "@pierre/diffs": "1.6.4",
+     "@pierre/highlights": "0.4.0",
+     "@radix-ui/react-alert-dialog": "^1.1.4",
+diff --git a/webui/src/components/BrowserPanel.tsx b/webui/src/components/BrowserPanel.tsx
+new file mode 100644
+index 000000000..174659e78
+--- /dev/null
++++ b/webui/src/components/BrowserPanel.tsx
+@@ -0,0 +1,104 @@
++import { useCallback, useEffect, useRef, useState, type PointerEvent, type Ref } from "react";
++import { useTranslation } from "react-i18next";
++import type RFB from "@novnc/novnc";
++import { BrowserPanelView, type BrowserPanelViewState } from "@/components/BrowserPanelView";
++import { useToast } from "@/components/ui/toast";
++import { deriveWsUrl } from "@/lib/bootstrap";
++import type { NanobotClient } from "@/lib/nanobot-client";
++import type { BrowserViewTicket } from "@/lib/types";
++
++interface BrowserPanelProps {
++  client: NanobotClient;
++  width: number;
++  isClosing?: boolean;
++  panelRef?: Ref<HTMLElement>;
++  onResizeStart: (event: PointerEvent<HTMLButtonElement>) => void;
++  onClose: () => void;
++  /** Re-probe display availability after a disconnect or failure. */
++  onUnavailable: () => void;
++}
++
++/** Owns the one-time ticket and the noVNC session; the view only presents state. */
++export function BrowserPanel({ client, width, isClosing, panelRef, onResizeStart, onClose, onUnavailable }: BrowserPanelProps) {
++  const { t } = useTranslation();
++  const showToast = useToast();
++  const [state, setState] = useState<BrowserPanelViewState>({ status: "connecting" });
++  const [attempt, setAttempt] = useState(0);
++  const hostRef = useRef<HTMLDivElement | null>(null);
++  const onUnavailableRef = useRef(onUnavailable);
++  onUnavailableRef.current = onUnavailable;
++  const showToastRef = useRef(showToast);
++  showToastRef.current = showToast;
++  const tRef = useRef(t);
++  tRef.current = t;
++  const hadFailureRef = useRef(false);
++
++  useEffect(() => {
++    let cancelled = false;
++    let rfb: RFB | null = null;
++    setState({ status: "connecting" });
++    void (async () => {
++      const ticket = await client.requestMutation<BrowserViewTicket>("browser_view.ticket", {});
++      if (cancelled) return;
++      const { default: RFBClient } = await import("@novnc/novnc");
++      const host = hostRef.current;
++      if (cancelled || !host) return;
++      host.replaceChildren();
++      const url = deriveWsUrl(ticket.ws_path, ticket.token, ticket.ws_url);
++      const session = new RFBClient(host, url, { wsProtocols: ["binary"] });
++      rfb = session;
++      session.scaleViewport = true;
++      session.resizeSession = false;
++      session.addEventListener("connect", () => {
++        if (cancelled) return;
++        setState({ status: "connected" });
++        if (hadFailureRef.current) {
++          hadFailureRef.current = false;
++          showToastRef.current?.({
++            tone: "success",
++            message: tRef.current("browserView.reconnected"),
++            dedupeKey: "browser-view-reconnected",
++          });
++        }
++      });
++      session.addEventListener("disconnect", () => {
++        if (cancelled) return;
++        hadFailureRef.current = true;
++        setState({ status: "disconnected" });
++        onUnavailableRef.current();
++      });
++      session.addEventListener("securityfailure", (event) => {
++        if (cancelled) return;
++        hadFailureRef.current = true;
++        setState({ status: "error", message: event.detail.reason });
++        onUnavailableRef.current();
++      });
++    })().catch((error: unknown) => {
++      if (cancelled) return;
++      hadFailureRef.current = true;
++      setState({
++        status: "error",
++        message: error instanceof Error && error.message ? error.message : undefined,
++      });
++      onUnavailableRef.current();
++    });
++    return () => {
++      cancelled = true;
++      rfb?.disconnect();
++    };
++  }, [attempt, client]);
++
++  const reconnect = useCallback(() => setAttempt((value) => value + 1), []);
++  return (
++    <BrowserPanelView
++      state={state}
++      width={width}
++      isClosing={isClosing}
++      panelRef={panelRef}
++      hostRef={hostRef}
++      onResizeStart={onResizeStart}
++      onClose={onClose}
++      onReconnect={reconnect}
++    />
++  );
++}
+diff --git a/webui/src/components/BrowserPanelView.tsx b/webui/src/components/BrowserPanelView.tsx
+new file mode 100644
+index 000000000..f40a2ebb2
+--- /dev/null
++++ b/webui/src/components/BrowserPanelView.tsx
+@@ -0,0 +1,93 @@
++import type { PointerEvent, Ref } from "react";
++import { useTranslation } from "react-i18next";
++import { Browser, X } from "@/icons";
++import { SidebarPanel } from "@/components/ui/sidebar-panel";
++import { LocalToastViewport, PersistentToast } from "@/components/ui/toast";
++import { sidePanelSurfaceClassName } from "@/components/ui/floating-surface";
++
++export type BrowserPanelViewState =
++  | { status: "connecting" }
++  | { status: "connected" }
++  | { status: "disconnected" }
++  | { status: "error"; message?: string };
++
++/** Presentation only: the RFB client and its credentials live in BrowserPanel. */
++export function BrowserPanelView({ state, width, isClosing = false, panelRef, hostRef, onResizeStart, onClose, onReconnect }: {
++  state: BrowserPanelViewState;
++  width: number;
++  isClosing?: boolean;
++  panelRef?: Ref<HTMLElement>;
++  hostRef: Ref<HTMLDivElement>;
++  onResizeStart: (event: PointerEvent<HTMLButtonElement>) => void;
++  onClose: () => void;
++  onReconnect: () => void;
++}) {
++  const { t } = useTranslation();
++  const failed = state.status === "disconnected" || state.status === "error";
++  const failureMessage = state.status === "error" && state.message
++    ? state.message
++    : t("browserView.disconnected");
++  return (
++    <SidebarPanel
++      ref={panelRef}
++      aria-label={t("browserView.title")}
++      data-testid="browser-pane"
++      data-browser-view-panel
++      width={width}
++      isClosing={isClosing}
++      contentClassName={sidePanelSurfaceClassName}
++      header={<>
++        <div className="flex min-w-0 flex-1 items-center gap-1.5 px-1.5 text-[12.5px] font-medium leading-5">
++          <Browser className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
++          <span className="truncate">{t("browserView.title")}</span>
++        </div>
++        <button
++          type="button"
++          onClick={onClose}
++          aria-label={t("browserView.close")}
++          title={t("browserView.close")}
++          className="touch-target inline-flex size-8 shrink-0 items-center justify-center rounded-control text-muted-foreground transition-[color,transform] duration-150 hover:text-foreground motion-safe:active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
++        >
++          <X className="size-3.5" aria-hidden />
++        </button>
++      </>}
++    >
++      <button
++        type="button"
++        aria-label={t("browserView.resize")}
++        onPointerDown={onResizeStart}
++        className="file-preview-resize group absolute inset-y-0 left-0 z-20 hidden w-2 cursor-col-resize touch-none justify-start focus-visible:outline-none"
++      >
++        <span aria-hidden className="h-full w-px bg-foreground/25 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100" />
++      </button>
++      <section
++        aria-label={t("browserView.aria")}
++        data-testid="browser-panel"
++        className="relative flex min-h-0 flex-1 flex-col"
++      >
++        <LocalToastViewport surface="preview">
++          {failed ? (
++            <PersistentToast
++              tone="error"
++              message={failureMessage}
++              action={{ label: t("browserView.reconnect"), run: onReconnect }}
++              secondaryAction={{ label: t("common.close"), run: onClose }}
++            />
++          ) : null}
++        </LocalToastViewport>
++        <div ref={hostRef} data-browser-view-host className="min-h-0 flex-1 overflow-hidden" />
++        {state.status === "connecting" ? (
++          <div
++            role="status"
++            aria-busy="true"
++            aria-label={t("browserView.connecting")}
++            className="absolute inset-0"
++          >
++            <span className="sr-only">{t("browserView.connecting")}</span>
++            <div aria-hidden className="h-full w-full animate-pulse bg-muted/40 [animation-duration:900ms] motion-reduce:animate-none" />
++          </div>
++        ) : null}
++      </section>
++    </SidebarPanel>
++  );
++}
+diff --git a/webui/src/components/thread/AgentActivityCluster.tsx b/webui/src/components/thread/AgentActivityCluster.tsx
+index 0c39c9468..65fa0c01f 100644
+--- a/webui/src/components/thread/AgentActivityCluster.tsx
++++ b/webui/src/components/thread/AgentActivityCluster.tsx
+@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next";
+ 
+ import { ActivityStep } from "@/components/thread/activity/ActivityStep";
+ import { coalesceActivityMessages } from "@/components/thread/activity/activity-message-model";
++import { BrowserHandoffRow } from "@/components/thread/activity/BrowserHandoffRow";
+ import {
+   compactActivityPath,
+   redactShellCommand,
+@@ -473,6 +474,8 @@ function latestTrajectoryPreview(
+         if (source) return <WebActivityRow key={`${row.id}:${source.href}`} {...source} />;
+         return <WebSearchActionRow key={row.id} run={payload.run} turnActive />;
+       }
++      case "browser-handoff":
++        return <BrowserHandoffRow key={row.id} reason={payload.reason} error={row.status === "error"} />;
+       case "exec-session":
+         return <ExecSessionPreviewRow key={row.id} event={payload.event} commandOverride={payload.commandOverride} />;
+       case "exec-session-checks": {
+diff --git a/webui/src/components/thread/ThreadHeader.tsx b/webui/src/components/thread/ThreadHeader.tsx
+index fc3b10d6c..484b9c436 100644
+--- a/webui/src/components/thread/ThreadHeader.tsx
++++ b/webui/src/components/thread/ThreadHeader.tsx
+@@ -17,6 +17,7 @@ const controlsClassName = cn(
+ 
+ export interface ThreadHeaderActionsProps {
+   actions?: ReactNode;
++  browserAction?: ReactNode;
+   promptNavigatorAction?: ReactNode;
+   sessionInfoAction?: ReactNode;
+   temporaryChatEnabled?: boolean;
+@@ -26,6 +27,7 @@ export interface ThreadHeaderActionsProps {
+ 
+ export function ThreadHeaderActions({
+   actions,
++  browserAction,
+   promptNavigatorAction,
+   sessionInfoAction,
+   temporaryChatEnabled = false,
+@@ -39,6 +41,7 @@ export function ThreadHeaderActions({
+       {sessionInfoAction}
+       {promptNavigatorAction}
+       {actions}
++      {browserAction}
+       {onTemporaryChatEnabledChange ? (
+         <HoverHint content={t("temporaryChat.title")} side="bottom">
+           <Button
+@@ -97,6 +100,7 @@ export function ThreadHeader({
+   hideThemeButton = false,
+   hideTitle = false,
+   actions,
++  browserAction,
+   minimal = false,
+   promptNavigatorAction,
+   sessionInfoAction,
+@@ -164,6 +168,7 @@ export function ThreadHeader({
+           sessionInfoAction={sessionInfoAction}
+           promptNavigatorAction={promptNavigatorAction}
+           actions={actions}
++          browserAction={browserAction}
+           temporaryChatEnabled={temporaryChatEnabled}
+           temporaryChatDisabled={temporaryChatDisabled}
+           onTemporaryChatEnabledChange={onTemporaryChatEnabledChange}
+diff --git a/webui/src/components/thread/ThreadShell.tsx b/webui/src/components/thread/ThreadShell.tsx
+index 00180b944..093a99c98 100644
+--- a/webui/src/components/thread/ThreadShell.tsx
++++ b/webui/src/components/thread/ThreadShell.tsx
+@@ -8,8 +8,10 @@ import { composerUsageSnapshots, type ComposerUsageSnapshot } from "@/lib/model-
+ 
+ import { FilePreviewAvailabilityProvider } from "@/components/FilePreviewAvailabilityContext";
+ import { LinkPreviewProvider } from "@/components/LinkPreview";
++import { BrowserPanel } from "@/components/BrowserPanel";
+ import { FilePreviewPanel } from "@/components/FilePreviewPanel";
+ import { PreviewPane } from "@/components/PreviewPane";
++import { Browser } from "@/icons";
+ import { FileActionsProvider } from "@/components/FileActions";
+ import { createFilePreviewResource } from "@/lib/file-preview-resource";
+ import { SessionHandleLabel } from "@/components/SessionHandleLabel";
+@@ -50,12 +52,15 @@ import { LocalToastViewport, PersistentToast, ThreadToastViewport, ToastProvider
+ import { createLocalTrigger } from "./trigger-created-toast";
+ import { emptyFinalMessageKey, isImageRequestFailure, resolveModelRequestFailureCopy } from "@/lib/model-request-failure";
+ import { ThreadViewport, type ThreadViewportHandle } from "@/components/thread/ThreadViewport";
++import { BrowserPanelContext } from "@/components/thread/activity/browser-panel-context";
+ import { ExecSessionCommandsContext } from "@/components/thread/activity/exec-session-context";
+ import { execSessionCommands } from "@/components/thread/activity/exec-session-model";
+ import { useNanobotStream, type SendAttachment, type SendOptions } from "@/hooks/useNanobotStream";
+ import { useFilePreviewState, type FilePreviewState, type FilePreviewStore } from "@/hooks/useFilePreviewState";
++import { useBrowserPanelState } from "@/hooks/useBrowserPanelState";
+ import {
+   ApiError,
++  fetchBrowserViewAvailability,
+   fetchFilePreviewAvailability,
+   fetchFilePreview,
+   fetchFileReferenceMetadata,
+@@ -515,7 +520,21 @@ function ThreadShellContent({
+   const visiblePreview = filePreviewClosing ? closingPreview.state : previewState;
+   const activePreview = contextSidebarOpen ? undefined : visiblePreview.tabs.find((tab) => tab.id === visiblePreview.activeId);
+   const previewOpen = Boolean(activePreview);
+-  const sidebarOpen = previewOpen || contextSidebarOpen;
++  const browserViewCapable = webuiCapabilities.includes("webui.browser-view.v1");
++  const { state: browserPanelState, open: openBrowserPanel, close: closeBrowserPanel, setWidth: setBrowserPanelWidth } =
++    useBrowserPanelState(previewSessionKey);
++  const [browserAvailable, setBrowserAvailable] = useState(false);
++  const refreshBrowserAvailability = useCallback(() => {
++    if (!browserViewCapable) return;
++    fetchBrowserViewAvailability(getToken())
++      .then(setBrowserAvailable)
++      .catch(() => setBrowserAvailable(false));
++  }, [browserViewCapable, getToken]);
++  useEffect(() => {
++    refreshBrowserAvailability();
++  }, [refreshBrowserAvailability]);
++  const browserOpen = browserPanelState.open && browserAvailable && !contextSidebarOpen && !activePreview;
++  const sidebarOpen = previewOpen || contextSidebarOpen || browserOpen;
+   const [localComposerHost, setLocalComposerHost] = useState<HTMLDivElement | null>(null);
+   const [composerMount] = useState(() => document.createElement("div"));
+   const inlineComposer = composerPortalTarget === undefined || (!multiplePanes && sidebarOpen && composerActive);
+@@ -556,6 +575,9 @@ function ThreadShellContent({
+   const { width: filePreviewWidth, panelRef: previewPanelRef, startResize: handleFilePreviewResizeStart, cancelResize: cancelPreviewResize } = useFilePreviewResize(
+     shellRef, previewOpen, previewState.width, setFilePreviewWidth,
+   );
++  const { width: browserPanelWidth, panelRef: browserPanelRef, startResize: handleBrowserPanelResizeStart, cancelResize: cancelBrowserPanelResize } = useFilePreviewResize(
++    shellRef, browserOpen, browserPanelState.width, setBrowserPanelWidth,
++  );
+   const [conversationElement, setConversationElement] = useState<HTMLDivElement | null>(null);
+   const [composerSurface, setComposerSurface] = useState<HTMLDivElement | null>(null);
+   const alignSidebar = useCallback(() => {
+@@ -1331,16 +1353,30 @@ function ThreadShellContent({
+ 
+   const handleOpenFilePreview = useCallback((path: string) => {
+     setContextSidebarOpen(false);
++    closeBrowserPanel();
+     cancelPreviewClose();
+     openFile(path);
+-  }, [cancelPreviewClose, openFile]);
++  }, [cancelPreviewClose, closeBrowserPanel, openFile]);
+ 
+   const handleContextSidebarOpenChange = useCallback((open: boolean) => {
+     if (open) {
+       cancelPreviewClose(); closePreview();
++      closeBrowserPanel();
+     }
+     setContextSidebarOpen(open);
+-  }, [cancelPreviewClose, closePreview]);
++  }, [cancelPreviewClose, closeBrowserPanel, closePreview]);
++
++  const handleOpenBrowserPanel = useCallback(() => {
++    setContextSidebarOpen(false);
++    cancelPreviewClose(); closePreview();
++    openBrowserPanel();
++    refreshBrowserAvailability();
++  }, [cancelPreviewClose, closePreview, openBrowserPanel, refreshBrowserAvailability]);
++
++  const handleCloseBrowserPanel = useCallback(() => {
++    cancelBrowserPanelResize();
++    closeBrowserPanel();
++  }, [cancelBrowserPanelResize, closeBrowserPanel]);
+ 
+   const handleClosePreviewTab = useCallback((id: string) => {
+     if (previewState.tabs.length === 1) handleCloseFilePreview();
+@@ -1386,6 +1422,18 @@ function ThreadShellContent({
+     return () => window.removeEventListener("keydown", onKeyDown);
+   }, [previewOpen, headerActive, handleCloseFilePreview]);
+ 
++  useEffect(() => {
++    if (!browserOpen || !headerActive) return;
++    const onKeyDown = (event: KeyboardEvent) => {
++      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
++      if (hasAnyOverlayMounted()) return;
++      event.preventDefault();
++      handleCloseBrowserPanel();
++    };
++    window.addEventListener("keydown", onKeyDown);
++    return () => window.removeEventListener("keydown", onKeyDown);
++  }, [browserOpen, headerActive, handleCloseBrowserPanel]);
++
+   const handleForkFromMessage = useCallback(
+     async (beforeUserIndex: number) => {
+       if (!chatId || !onForkChat) return;
+@@ -1551,11 +1599,26 @@ function ThreadShellContent({
+     : undefined;
+   const actionsPortaled = actionsPortalTarget !== undefined;
+   const goalPortaled = goalPortalTarget !== undefined;
++  const browserAction = browserViewCapable && browserAvailable ? (
++    <Button
++      type="button"
++      variant="ghost"
++      size="icon"
++      aria-label={t("browserView.open")}
++      title={t("browserView.open")}
++      aria-pressed={browserOpen}
++      onClick={handleOpenBrowserPanel}
++      className="host-no-drag h-8 w-8 shrink-0 rounded-control text-muted-foreground hover:text-foreground"
++    >
++      <Browser className={cn("h-4 w-4", browserOpen && "text-foreground")} aria-hidden />
++    </Button>
++  ) : undefined;
+   const threadHeaderActions = (
+     <ThreadHeaderActions
+       sessionInfoAction={sessionInfoAction}
+       promptNavigatorAction={promptNavigatorAction}
+       actions={headerActions}
++      browserAction={browserAction}
+       temporaryChatEnabled={temporaryChatEnabled}
+       temporaryChatDisabled={booting || turnActive}
+       onTemporaryChatEnabledChange={
+@@ -1566,7 +1629,7 @@ function ThreadShellContent({
+ 
+   const threadHeader = !hideHeader && (!actionsPortaled || (Boolean(goalElement) && !goalPortaled)) ? (
+     <ThreadHeader
+-      className={previewOpen ? "h-10" : undefined}
++      className={previewOpen || browserOpen ? "h-10" : undefined}
+       title={title}
+       goal={goalElement}
+       onToggleSidebar={onToggleSidebar}
+@@ -1577,6 +1640,7 @@ function ThreadShellContent({
+       hideThemeButton={hideThemeButton}
+       hideTitle={hideHeaderTitle}
+       actions={actionsPortaled ? undefined : headerActions}
++      browserAction={actionsPortaled ? undefined : browserAction}
+       minimal={!session && !loading}
+       promptNavigatorAction={actionsPortaled ? undefined : promptNavigatorAction}
+       sessionInfoAction={actionsPortaled ? undefined : sessionInfoAction}
+@@ -1633,6 +1697,7 @@ function ThreadShellContent({
+             onBegin={anchorMessageEdit}
+             enabled={!!chatId && !temporary && messagesReady && historyKey === `websocket:${chatId}`}>
+           <ExecSessionCommandsContext.Provider value={sessionCommands}>
++          <BrowserPanelContext.Provider value={browserViewCapable && browserAvailable ? handleOpenBrowserPanel : null}>
+           <LinkPreviewProvider token={webuiCapabilities.includes("webui.link-preview.v1") ? token : undefined}>
+           <ThreadViewport
+             ref={viewportRef}
+@@ -1713,6 +1778,7 @@ function ThreadShellContent({
+             onQuoteSelection={session ? handleQuoteSelection : undefined}
+           />
+           </LinkPreviewProvider>
++          </BrowserPanelContext.Provider>
+           </ExecSessionCommandsContext.Provider>
+             </MessageEditingProvider>
+           </McpCatalogContext.Provider>
+@@ -1781,6 +1847,18 @@ function ThreadShellContent({
+         </FileActionsProvider>
+         </ToastProvider>
+       ) : null}
++      {browserOpen && previewSessionKey ? (
++        <ToastProvider key={`browser:${previewSessionKey}`} scopeKey={`browser:${previewSessionKey}`}>
++          <BrowserPanel
++            client={client}
++            width={browserPanelWidth}
++            panelRef={browserPanelRef}
++            onResizeStart={handleBrowserPanelResizeStart}
++            onClose={handleCloseBrowserPanel}
++            onUnavailable={refreshBrowserAvailability}
++          />
++        </ToastProvider>
++      ) : null}
+     </section>
+     </SubagentTasksProvider>
+   );
+diff --git a/webui/src/components/thread/activity/BrowserHandoffRow.tsx b/webui/src/components/thread/activity/BrowserHandoffRow.tsx
+new file mode 100644
+index 000000000..1b1838534
+--- /dev/null
++++ b/webui/src/components/thread/activity/BrowserHandoffRow.tsx
+@@ -0,0 +1,47 @@
++import { useContext } from "react";
++import { useTranslation } from "react-i18next";
++import { Browser } from "@/icons";
++import { Button } from "@/components/ui/button";
++import { cn } from "@/lib/utils";
++import { BrowserPanelContext } from "./browser-panel-context";
++
++/** Native card for browser_request_human: the reason plus an Open browser action. */
++export function BrowserHandoffRow({ reason, anchorIndex, error = false }: {
++  reason: string;
++  anchorIndex?: number;
++  error?: boolean;
++}) {
++  const { t } = useTranslation();
++  const openBrowser = useContext(BrowserPanelContext);
++  return (
++    <div data-trajectory-anchor={anchorIndex} data-testid="browser-handoff-row" className="min-w-0 px-1.5 py-1">
++      <div
++        className={cn(
++          "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-compact border px-2.5 py-1.5",
++          error ? "border-destructive/40 bg-destructive/5" : "border-border/60 bg-muted/30",
++        )}
++      >
++        <Browser className={cn("h-3.5 w-3.5 shrink-0", error ? "text-destructive/85" : "text-muted-foreground")} aria-hidden />
++        <span className={cn("shrink-0 text-[12px] font-medium leading-5", error && "text-destructive/85")}>
++          {t("browserView.handoffTitle")}
++        </span>
++        {reason ? (
++          <span className="min-w-0 flex-1 truncate text-[12px] leading-5 text-muted-foreground" title={reason}>
++            {reason}
++          </span>
++        ) : null}
++        {openBrowser ? (
++          <Button
++            type="button"
++            variant="ghost"
++            size="sm"
++            onClick={openBrowser}
++            className="h-6 shrink-0 rounded-full px-2.5 text-[11.5px] font-medium text-content-link hover:text-content-link-hover"
++          >
++            {t("browserView.handoffOpen")}
++          </Button>
++        ) : null}
++      </div>
++    </div>
++  );
++}
+diff --git a/webui/src/components/thread/activity/TrajectoryTimeline.tsx b/webui/src/components/thread/activity/TrajectoryTimeline.tsx
+index 77c75800d..e6b3645de 100644
+--- a/webui/src/components/thread/activity/TrajectoryTimeline.tsx
++++ b/webui/src/components/thread/activity/TrajectoryTimeline.tsx
+@@ -16,6 +16,7 @@ import type { CliAppInfo, ToolProgressEvent } from "@/lib/types";
+ import { cn } from "@/lib/utils";
+ 
+ import { compactActivityPath, redactShellCommand } from "./activity-text";
++import { BrowserHandoffRow } from "./BrowserHandoffRow";
+ import { CliAppLogoMark } from "./CliAppLogoMark";
+ import { DiffPair } from "./DiffPair";
+ import { ExecSessionCommandsContext } from "./exec-session-context";
+@@ -485,6 +486,16 @@ function TrajectoryRowItem({
+     );
+   }
+ 
++  if (payload.type === "browser-handoff") {
++    return (
++      <BrowserHandoffRow
++        reason={payload.reason}
++        anchorIndex={row.index}
++        error={row.status === "error"}
++      />
++    );
++  }
++
+   if (payload.type === "exec-session") {
+     return (
+       <TrajectoryExecSessionRow
+diff --git a/webui/src/components/thread/activity/browser-panel-context.ts b/webui/src/components/thread/activity/browser-panel-context.ts
+new file mode 100644
+index 000000000..83451c9f2
+--- /dev/null
++++ b/webui/src/components/thread/activity/browser-panel-context.ts
+@@ -0,0 +1,4 @@
++import { createContext } from "react";
++
++/** Opens the Browser live-view panel; null when the gateway has no browser view. */
++export const BrowserPanelContext = createContext<(() => void) | null>(null);
+diff --git a/webui/src/components/thread/activity/trajectory-graph-model.ts b/webui/src/components/thread/activity/trajectory-graph-model.ts
+index 3b76aaed1..8727fe545 100644
+--- a/webui/src/components/thread/activity/trajectory-graph-model.ts
++++ b/webui/src/components/thread/activity/trajectory-graph-model.ts
+@@ -42,6 +42,7 @@ type TrajectoryNodeKind =
+   | "subagent-send"
+   | "subagent-merge"
+   | "web-search"
++  | "browser-handoff"
+   | "tool"
+   | "model";
+ 
+@@ -72,6 +73,7 @@ type TrajectoryRowPayload =
+   | { type: "file-edit"; edit: FileEditSummary }
+   | { type: "generic-group"; items: GenericToolRunItem[] }
+   | { type: "web-search"; run: WebSearchRunModel }
++  | { type: "browser-handoff"; reason: string }
+   | { type: "exec-session"; event: ToolProgressEvent; commandOverride?: string }
+   | { type: "exec-session-checks"; events: ToolProgressEvent[] }
+   | { type: "trace-line"; line: string; status: GenericToolStatus; error?: string; result?: unknown }
+@@ -384,6 +386,28 @@ function extractRawSteps(
+         continue;
+       }
+ 
++      // browser_request_human handoff card
++      if ((event && toolEventName(event) === "browser_request_human") || /^browser_request_human\(/.test(trimmed)) {
++        flushGeneric(String(idx));
++        const handoffEvent: ToolProgressEvent = event ?? {
++          name: "browser_request_human",
++          arguments: /^browser_request_human\((.*)\)$/.exec(trimmed)?.[1] ?? "",
++          phase: isLastEntry ? "start" : "unknown",
++        };
++        const rawArgs = parseToolEventArgs(handoffEvent);
++        const rec = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? rawArgs as Record<string, unknown> : {};
++        const st = phaseStatus(handoffEvent.phase);
++        steps.push({
++          id: `${message.id}:browser-handoff:${handoffEvent.call_id ?? idx}`,
++          kind: "browser-handoff",
++          status: st === "running" && !msgActive ? "done" : st,
++          ...(entryBatchId ? { batchId: entryBatchId } : {}),
++          payload: { type: "browser-handoff", reason: typeof rec.reason === "string" ? rec.reason : "" },
++        });
++        idx += 1;
++        continue;
++      }
++
+       // web_search run
+       const wsRun = webSearchByLine.get(traceKey);
+       if (wsRun) {
+@@ -1006,7 +1030,7 @@ export function buildTrajectoryGraph(
+     // Standard commit on Lane 0 (Main Agent Context Trunk)
+     if (step.kind === "command" || step.kind === "command-merge" || step.kind === "command-wait") statsCommands += 1;
+     else if (step.kind === "inspect" || step.kind === "web-search") statsInspects += 1;
+-    else if (step.kind === "tool") statsOther += 1;
++    else if (step.kind === "tool" || step.kind === "browser-handoff") statsOther += 1;
+ 
+     rows.push({
+       id: step.id,
+@@ -1104,6 +1128,7 @@ export function describeLiveTrajectoryActivity(
+     return t("message.activityLive.command", { defaultValue: "Running command" });
+   }
+   if (focus.kind === "web-search") return t("message.activityLive.webSearch", { defaultValue: "Searching web" });
++  if (focus.kind === "browser-handoff") return t("message.activityLive.browserHandoff", { defaultValue: "Waiting for browser input" });
+   if (focus.kind === "subagent-fork" || focus.kind === "subagent-send" || focus.kind === "subagent-merge") {
+     return t("message.activityLive.subagent", { defaultValue: "Running subtask" });
+   }
+diff --git a/webui/src/dev/gallery/content.tsx b/webui/src/dev/gallery/content.tsx
+index 562b3b5b7..6f6dccf13 100644
+--- a/webui/src/dev/gallery/content.tsx
++++ b/webui/src/dev/gallery/content.tsx
+@@ -1,7 +1,8 @@
+-import { useState } from "react";
++import { useCallback, useState } from "react";
+ 
+ import { AutomationDeletionProvider } from "@/components/AutomationDeletion";
+ import { ToastProvider } from "@/components/ui/toast";
++import { BrowserPanelView, type BrowserPanelViewState } from "@/components/BrowserPanelView";
+ import { FilePreviewPanelView, type FilePreviewPanelState } from "@/components/FilePreviewPanelView";
+ import { SessionInfoPopoverView } from "@/components/thread/SessionInfoPopoverView";
+ import { SubagentThreadView } from "@/components/thread/SubagentThreadView";
+@@ -102,10 +103,45 @@ function SubagentPreview() {
+   </div>;
+ }
+ 
++function BrowserPreview() {
++  const { t } = useGalleryTranslation();
++  const [mode, setMode] = useState<"connecting" | "connected" | "disconnected" | "error">("connected");
++  const state: BrowserPanelViewState = mode === "error" ? { status: "error" } : { status: mode };
++  const hostRef = useCallback((node: HTMLDivElement | null) => {
++    if (!node) return;
++    node.replaceChildren();
++    if (mode !== "connected") return;
++    const canvas = document.createElement("canvas");
++    canvas.width = 1366;
++    canvas.height = 900;
++    canvas.style.width = "100%";
++    canvas.style.height = "100%";
++    canvas.style.objectFit = "contain";
++    const ctx = canvas.getContext("2d");
++    if (ctx) {
++      ctx.fillStyle = "#1e293b";
++      ctx.fillRect(0, 0, 1366, 900);
++      ctx.fillStyle = "#38bdf8";
++      ctx.font = "48px sans-serif";
++      ctx.fillText("nanobot browser", 80, 120);
++    }
++    node.appendChild(canvas);
++  }, [mode]);
++  return <div className="space-y-4">
++    <StatePicker label={t("previews.browserView.state")} value={mode} options={["connecting", "connected", "disconnected", "error"]} onChange={setMode} />
++    <div className="relative flex h-[32rem] flex-col overflow-hidden rounded-control border [container-type:inline-size]">
++      <BrowserPanelView state={state} width={544} hostRef={hostRef} onResizeStart={() => {}} onClose={() => {}} onReconnect={() => setMode("connecting")} />
++    </div>
++  </div>;
++}
++
+ export const contentExamples: ComponentExample[] = [
+   { title: "previews.filePreview.title", files: ["webui/src/components/FilePreviewPanelView.tsx"], Preview: FilePreview,
+     description: "previews.filePreview.description", options: "previews.filePreview.options",
+     code: '<FilePreviewPanelView path={path} state={previewState} imageOpen={imageOpen} onImageOpenChange={setImageOpen} onImageError={reportImageError} />' },
++  { title: "previews.browserView.title", files: ["webui/src/components/BrowserPanelView.tsx"], Preview: BrowserPreview,
++    description: "previews.browserView.description", options: "previews.browserView.options",
++    code: '<BrowserPanelView state={state} width={width} hostRef={hostRef} onResizeStart={startResize} onClose={close} onReconnect={reconnect} />' },
+   { title: "previews.session.title", files: ["webui/src/components/thread/SessionInfoPopoverView.tsx"], Preview: SessionPreview,
+     description: "previews.session.description", options: "previews.session.options",
+     code: '<SessionInfoPopoverView jobs={jobs} loading={loading} loadFailed={failed} now={now} onAction={act} onEdit={edit} onOpenCalendar={openCalendar} />' },
+diff --git a/webui/src/dev/gallery/locales/previews/en.json b/webui/src/dev/gallery/locales/previews/en.json
+index f6e540a40..f8bcf028f 100644
+--- a/webui/src/dev/gallery/locales/previews/en.json
++++ b/webui/src/dev/gallery/locales/previews/en.json
+@@ -237,6 +237,12 @@
+     "options": "state supplies a display snapshot; path determines the file type and name. Image open and error callbacks update the preview.",
+     "state": "File preview state"
+   },
++  "browserView": {
++    "title": "BrowserPanelView: Browser live view",
++    "description": "Compare connecting, connected, disconnected and error states of the browser live-view panel.",
++    "options": "state supplies the connection snapshot; hostRef receives the noVNC canvas. Reconnect restarts the session; close dismisses the panel.",
++    "state": "Browser view state"
++  },
+   "session": {
+     "title": "SessionInfoPopoverView · Session automations",
+     "description": "View, edit, disable and delete jobs, with loading and error states.",
+diff --git a/webui/src/dev/gallery/locales/previews/es.json b/webui/src/dev/gallery/locales/previews/es.json
+index aab431dcd..58ea96a3e 100644
+--- a/webui/src/dev/gallery/locales/previews/es.json
++++ b/webui/src/dev/gallery/locales/previews/es.json
+@@ -237,6 +237,12 @@
+     "options": "state aporta la instantánea visual; path determina el tipo y nombre del archivo. Las funciones de apertura y error de imagen actualizan la vista previa.",
+     "state": "Estado de la vista previa del archivo"
+   },
++  "browserView": {
++    "title": "BrowserPanelView: vista en vivo del navegador",
++    "description": "Compara los estados conectando, conectado, desconectado y error del panel de vista en vivo del navegador.",
++    "options": "state proporciona la instantánea de conexión; hostRef recibe el lienzo de noVNC. Reconectar reinicia la sesión; cerrar descarta el panel.",
++    "state": "Estado de la vista del navegador"
++  },
+   "session": {
+     "title": "SessionInfoPopoverView · Automatizaciones de sesión",
+     "description": "Consulta, edita, desactiva y elimina tareas con estados de carga y error.",
+diff --git a/webui/src/dev/gallery/locales/previews/fr.json b/webui/src/dev/gallery/locales/previews/fr.json
+index 721a496d3..3dfb6694c 100644
+--- a/webui/src/dev/gallery/locales/previews/fr.json
++++ b/webui/src/dev/gallery/locales/previews/fr.json
+@@ -237,6 +237,12 @@
+     "options": "state fournit l’état d’affichage ; path détermine le type et le nom du fichier. Les rappels d’ouverture et d’erreur d’image actualisent l’aperçu.",
+     "state": "État de l’aperçu du fichier"
+   },
++  "browserView": {
++    "title": "BrowserPanelView : vue en direct du navigateur",
++    "description": "Comparez les états connexion, connecté, déconnecté et erreur du panneau de vue en direct du navigateur.",
++    "options": "state fournit l’instantané de connexion ; hostRef reçoit le canevas noVNC. Reconnecter relance la session ; fermer masque le panneau.",
++    "state": "État de la vue du navigateur"
++  },
+   "session": {
+     "title": "SessionInfoPopoverView · Automatisations de session",
+     "description": "Consultez, modifiez, désactivez et supprimez des tâches, avec chargement et erreurs.",
+diff --git a/webui/src/dev/gallery/locales/previews/he.json b/webui/src/dev/gallery/locales/previews/he.json
+index d9f7bcde1..5df8030ec 100644
+--- a/webui/src/dev/gallery/locales/previews/he.json
++++ b/webui/src/dev/gallery/locales/previews/he.json
+@@ -237,6 +237,12 @@
+     "options": "המאפיין state מכיל את המידע לתצוגה. שם הקובץ וסוגו נקבעים לפי path. פתיחת תמונה או שגיאה בטעינתה מעדכנות את הדוגמה.",
+     "state": "מצב תצוגה מקדימה של קובץ"
+   },
++  "browserView": {
++    "title": "BrowserPanelView: תצוגה חיה של הדפדפן",
++    "description": "השוואת מצבי התחברות, מחובר, מנותק ושגיאה של חלונית התצוגה החיה של הדפדפן.",
++    "options": "state מספק את תמונת מצב החיבור; hostRef מקבל את קנבס noVNC. התחברות מחדש מפעילה מחדש את ההפעלה; סגירה מסתירה את החלונית.",
++    "state": "מצב תצוגת הדפדפן"
++  },
+   "session": {
+     "title": "SessionInfoPopoverView: אוטומציות בשיחה",
+     "description": "צפייה במשימות, עריכה, השבתה ומחיקה, כולל מצבי טעינה ושגיאה.",
+diff --git a/webui/src/dev/gallery/locales/previews/id.json b/webui/src/dev/gallery/locales/previews/id.json
+index 7284aa389..a635cd16d 100644
+--- a/webui/src/dev/gallery/locales/previews/id.json
++++ b/webui/src/dev/gallery/locales/previews/id.json
+@@ -237,6 +237,12 @@
+     "options": "state menyediakan snapshot tampilan; path menentukan jenis dan nama berkas. Callback pembukaan dan kesalahan gambar memperbarui pratinjau.",
+     "state": "Status pratinjau berkas"
+   },
++  "browserView": {
++    "title": "BrowserPanelView: tampilan langsung browser",
++    "description": "Bandingkan status menghubungkan, terhubung, terputus, dan error pada panel tampilan langsung browser.",
++    "options": "state menyediakan cuplikan koneksi; hostRef menerima kanvas noVNC. Hubungkan kembali memulai ulang sesi; tutup menutup panel.",
++    "state": "Status tampilan browser"
++  },
+   "session": {
+     "title": "SessionInfoPopoverView · Otomatisasi sesi",
+     "description": "Lihat, edit, nonaktifkan, dan hapus tugas dengan status pemuatan dan kesalahan.",
+diff --git a/webui/src/dev/gallery/locales/previews/ja.json b/webui/src/dev/gallery/locales/previews/ja.json
+index 3c9d623d2..1f9839feb 100644
+--- a/webui/src/dev/gallery/locales/previews/ja.json
++++ b/webui/src/dev/gallery/locales/previews/ja.json
+@@ -237,6 +237,12 @@
+     "options": "state は表示状態を提供し、path はファイルの種類と名前を決定します。画像の表示・エラーコールバックがプレビューを更新します。",
+     "state": "ファイルプレビューの状態"
+   },
++  "browserView": {
++    "title": "BrowserPanelView: ブラウザのライブビュー",
++    "description": "ブラウザライブビューパネルの接続中、接続済み、切断、エラーの各状態を比較します。",
++    "options": "state は接続スナップショットを提供します。hostRef は noVNC キャンバスを受け取ります。再接続はセッションを再開し、閉じるはパネルを閉じます。",
++    "state": "ブラウザビューの状態"
++  },
+   "session": {
+     "title": "SessionInfoPopoverView · セッションの自動化",
+     "description": "タスクの表示、編集、無効化、削除と読み込み・エラー状態を試せます。",
+diff --git a/webui/src/dev/gallery/locales/previews/ko.json b/webui/src/dev/gallery/locales/previews/ko.json
+index fde1318ac..a17f0bff4 100644
+--- a/webui/src/dev/gallery/locales/previews/ko.json
++++ b/webui/src/dev/gallery/locales/previews/ko.json
+@@ -237,6 +237,12 @@
+     "options": "state가 표시 스냅샷을 제공하고 path가 파일 형식과 이름을 정합니다. 이미지 열기와 오류 콜백이 미리보기를 갱신합니다.",
+     "state": "파일 미리보기 상태"
+   },
++  "browserView": {
++    "title": "BrowserPanelView: 브라우저 실시간 보기",
++    "description": "브라우저 실시간 보기 패널의 연결 중, 연결됨, 연결 끊김, 오류 상태를 비교합니다.",
++    "options": "state는 연결 스냅샷을 제공합니다. hostRef는 noVNC 캔버스를 받습니다. 다시 연결은 세션을 재시작하고 닫기는 패널을 닫습니다.",
++    "state": "브라우저 보기 상태"
++  },
+   "session": {
+     "title": "SessionInfoPopoverView · 세션 자동화",
+     "description": "작업 조회, 편집, 비활성화, 삭제와 로딩·오류 상태를 시험합니다.",
+diff --git a/webui/src/dev/gallery/locales/previews/pt-BR.json b/webui/src/dev/gallery/locales/previews/pt-BR.json
+index d0c9f4943..37245e85f 100644
+--- a/webui/src/dev/gallery/locales/previews/pt-BR.json
++++ b/webui/src/dev/gallery/locales/previews/pt-BR.json
+@@ -237,6 +237,12 @@
+     "options": "state fornece o estado visual; path determina o tipo e o nome do arquivo. Os callbacks de abertura e erro de imagem atualizam a prévia.",
+     "state": "Estado da prévia do arquivo"
+   },
++  "browserView": {
++    "title": "BrowserPanelView: visualização ao vivo do navegador",
++    "description": "Compare os estados conectando, conectado, desconectado e erro do painel de visualização ao vivo do navegador.",
++    "options": "state fornece o instantâneo da conexão; hostRef recebe a tela do noVNC. Reconectar reinicia a sessão; fechar dispensa o painel.",
++    "state": "Estado da visualização do navegador"
++  },
+   "session": {
+     "title": "SessionInfoPopoverView · Automações da sessão",
+     "description": "Veja, edite, desative e exclua tarefas com estados de carregamento e erro.",
+diff --git a/webui/src/dev/gallery/locales/previews/ru.json b/webui/src/dev/gallery/locales/previews/ru.json
+index b7524bc39..ae610c6c2 100644
+--- a/webui/src/dev/gallery/locales/previews/ru.json
++++ b/webui/src/dev/gallery/locales/previews/ru.json
+@@ -237,6 +237,12 @@
+     "options": "state предоставляет снимок отображения; path определяет тип и имя файла. Обратные вызовы открытия изображения и ошибки обновляют предпросмотр.",
+     "state": "Состояние предпросмотра файла"
+   },
++  "browserView": {
++    "title": "BrowserPanelView: живой просмотр браузера",
++    "description": "Сравнение состояний «подключение», «подключено», «отключено» и «ошибка» панели живого просмотра браузера.",
++    "options": "state предоставляет снимок подключения; hostRef получает холст noVNC. Переподключение перезапускает сеанс; закрытие скрывает панель.",
++    "state": "Состояние просмотра браузера"
++  },
+   "session": {
+     "title": "SessionInfoPopoverView · Автоматизации чата",
+     "description": "Просмотр, редактирование, отключение и удаление задач с состояниями загрузки и ошибки.",
+diff --git a/webui/src/dev/gallery/locales/previews/vi.json b/webui/src/dev/gallery/locales/previews/vi.json
+index 1f4de0ed0..b8b4311c3 100644
+--- a/webui/src/dev/gallery/locales/previews/vi.json
++++ b/webui/src/dev/gallery/locales/previews/vi.json
+@@ -237,6 +237,12 @@
+     "options": "state cung cấp trạng thái hiển thị; path xác định loại và tên tệp. Hàm gọi lại mở ảnh và lỗi ảnh cập nhật bản xem trước.",
+     "state": "Trạng thái xem trước tệp"
+   },
++  "browserView": {
++    "title": "BrowserPanelView: xem trực tiếp trình duyệt",
++    "description": "So sánh các trạng thái đang kết nối, đã kết nối, đã ngắt kết nối và lỗi của bảng xem trực tiếp trình duyệt.",
++    "options": "state cung cấp ảnh chụp kết nối; hostRef nhận canvas noVNC. Kết nối lại khởi động lại phiên; đóng sẽ ẩn bảng.",
++    "state": "Trạng thái xem trình duyệt"
++  },
+   "session": {
+     "title": "SessionInfoPopoverView · Tác vụ tự động của phiên",
+     "description": "Xem, sửa, tắt và xóa tác vụ với trạng thái đang tải và lỗi.",
+diff --git a/webui/src/dev/gallery/locales/previews/zh-CN.json b/webui/src/dev/gallery/locales/previews/zh-CN.json
+index a5e3c31d1..088e8969c 100644
+--- a/webui/src/dev/gallery/locales/previews/zh-CN.json
++++ b/webui/src/dev/gallery/locales/previews/zh-CN.json
+@@ -237,6 +237,12 @@
+     "options": "state 为显示快照；path 决定文件类型和名称；图片打开与失败回调更新当前预览。",
+     "state": "文件预览状态"
+   },
++  "browserView": {
++    "title": "BrowserPanelView：浏览器实时视图",
++    "description": "比较浏览器实时视图面板的连接中、已连接、已断开和错误状态。",
++    "options": "state 提供连接快照；hostRef 接收 noVNC 画布。重新连接会重启会话；关闭会收起面板。",
++    "state": "浏览器视图状态"
++  },
+   "session": {
+     "title": "SessionInfoPopoverView · 会话任务",
+     "description": "查看、编辑、停用和删除会话任务。",
+diff --git a/webui/src/dev/gallery/locales/previews/zh-TW.json b/webui/src/dev/gallery/locales/previews/zh-TW.json
+index c8486669e..16c3111b9 100644
+--- a/webui/src/dev/gallery/locales/previews/zh-TW.json
++++ b/webui/src/dev/gallery/locales/previews/zh-TW.json
+@@ -237,6 +237,12 @@
+     "options": "state 為顯示快照；path 決定檔案類型與名稱；圖片開啟與失敗回呼更新目前預覽。",
+     "state": "檔案預覽狀態"
+   },
++  "browserView": {
++    "title": "BrowserPanelView：瀏覽器即時檢視",
++    "description": "比較瀏覽器即時檢視面板的連線中、已連線、已中斷和錯誤狀態。",
++    "options": "state 提供連線快照；hostRef 接收 noVNC 畫布。重新連線會重啟工作階段；關閉會收合面板。",
++    "state": "瀏覽器檢視狀態"
++  },
+   "session": {
+     "title": "SessionInfoPopoverView · 對話任務",
+     "description": "查看、編輯、停用與刪除對話任務。",
+diff --git a/webui/src/hooks/useBrowserPanelState.ts b/webui/src/hooks/useBrowserPanelState.ts
+new file mode 100644
+index 000000000..cbf6ea0e3
+--- /dev/null
++++ b/webui/src/hooks/useBrowserPanelState.ts
+@@ -0,0 +1,55 @@
++import { useCallback, useState, useSyncExternalStore } from "react";
++
++export interface BrowserPanelState {
++  open: boolean;
++  width: number;
++}
++
++const CLOSED_BROWSER: BrowserPanelState = { open: false, width: 640 };
++
++/** App-lifetime view state only. Browser-only prefs stay frontend; nothing is persisted. */
++export class BrowserPanelStore {
++  private states = new Map<string, BrowserPanelState>();
++  private listeners = new Set<() => void>();
++
++  subscribe = (listener: () => void) => {
++    this.listeners.add(listener);
++    return () => { this.listeners.delete(listener); };
++  };
++
++  get(key: string | null): BrowserPanelState {
++    return key ? this.states.get(key) ?? CLOSED_BROWSER : CLOSED_BROWSER;
++  }
++
++  update(key: string, patch: Partial<BrowserPanelState>) {
++    const previous = this.get(key);
++    const next = { ...previous, ...patch };
++    if (previous.open === next.open && previous.width === next.width) return;
++    this.states.set(key, next);
++    this.listeners.forEach((listener) => listener());
++  }
++
++  open(key: string) {
++    this.update(key, { open: true });
++  }
++
++  close(key: string) {
++    this.update(key, { open: false });
++  }
++}
++
++export function useBrowserPanelState(key: string | null) {
++  const [store] = useState(() => new BrowserPanelStore());
++  const snapshot = useCallback(() => store.get(key), [key, store]);
++  const state = useSyncExternalStore(store.subscribe, snapshot, snapshot);
++  const open = useCallback(() => {
++    if (key) store.open(key);
++  }, [key, store]);
++  const close = useCallback(() => {
++    if (key) store.close(key);
++  }, [key, store]);
++  const setWidth = useCallback((width: number) => {
++    if (key) store.update(key, { width });
++  }, [key, store]);
++  return { state, open, close, setWidth };
++}
+diff --git a/webui/src/i18n/locales/en/common.json b/webui/src/i18n/locales/en/common.json
+index d0dcb672c..5689b9a85 100644
+--- a/webui/src/i18n/locales/en/common.json
++++ b/webui/src/i18n/locales/en/common.json
+@@ -2083,6 +2083,7 @@
+       "editing": "Editing",
+       "command": "Running command",
+       "webSearch": "Searching web",
++      "browserHandoff": "Waiting for browser input",
+       "webFetch": "Reading page",
+       "subagent": "Running subtask",
+       "mcp": "Calling {{name}}",
+@@ -2436,6 +2437,19 @@
+     "resize": "Resize file preview",
+     "truncated": "Preview is truncated because this file is large."
+   },
++  "browserView": {
++    "aria": "Browser live view",
++    "title": "Browser",
++    "open": "Open browser",
++    "close": "Close browser",
++    "resize": "Resize browser panel",
++    "connecting": "Connecting to the browser...",
++    "disconnected": "Browser view disconnected.",
++    "reconnect": "Reconnect",
++    "reconnected": "Browser view reconnected.",
++    "handoffTitle": "Browser handoff",
++    "handoffOpen": "Open browser"
++  },
+   "code": {
+     "fallbackLanguage": "code",
+     "copyAria": "Copy code",
+diff --git a/webui/src/i18n/locales/es/common.json b/webui/src/i18n/locales/es/common.json
+index 0bd0fbb86..4ccf746d2 100644
+--- a/webui/src/i18n/locales/es/common.json
++++ b/webui/src/i18n/locales/es/common.json
+@@ -2349,6 +2349,7 @@
+       "editing": "Editando",
+       "command": "Ejecutando comando",
+       "webSearch": "Buscando en la web",
++      "browserHandoff": "Esperando entrada en el navegador",
+       "webFetch": "Leyendo página",
+       "subagent": "Ejecutando subtarea",
+       "mcp": "Llamando a {{name}}",
+@@ -2436,6 +2437,19 @@
+     "resize": "Cambiar el tamaño de la vista previa",
+     "truncated": "La vista previa está truncada porque el archivo es grande."
+   },
++  "browserView": {
++    "aria": "Vista en vivo del navegador",
++    "title": "Navegador",
++    "open": "Abrir navegador",
++    "close": "Cerrar navegador",
++    "resize": "Redimensionar el panel del navegador",
++    "connecting": "Conectando al navegador...",
++    "disconnected": "La vista del navegador se desconectó.",
++    "reconnect": "Reconectar",
++    "reconnected": "La vista del navegador se reconectó.",
++    "handoffTitle": "Relevo en el navegador",
++    "handoffOpen": "Abrir navegador"
++  },
+   "code": {
+     "fallbackLanguage": "código",
+     "copyAria": "Copiar código",
+diff --git a/webui/src/i18n/locales/fr/common.json b/webui/src/i18n/locales/fr/common.json
+index 09714106e..2dcac8119 100644
+--- a/webui/src/i18n/locales/fr/common.json
++++ b/webui/src/i18n/locales/fr/common.json
+@@ -2349,6 +2349,7 @@
+       "editing": "Modification",
+       "command": "Exécution de commande",
+       "webSearch": "Recherche web",
++      "browserHandoff": "En attente d’action dans le navigateur",
+       "webFetch": "Lecture de page",
+       "subagent": "Sous-tâche en cours",
+       "mcp": "Appel à {{name}}",
+@@ -2436,6 +2437,19 @@
+     "resize": "Redimensionner l’aperçu du fichier",
+     "truncated": "L’aperçu est tronqué car le fichier est volumineux."
+   },
++  "browserView": {
++    "aria": "Vue en direct du navigateur",
++    "title": "Navigateur",
++    "open": "Ouvrir le navigateur",
++    "close": "Fermer le navigateur",
++    "resize": "Redimensionner le panneau du navigateur",
++    "connecting": "Connexion au navigateur...",
++    "disconnected": "La vue du navigateur est déconnectée.",
++    "reconnect": "Reconnecter",
++    "reconnected": "La vue du navigateur est reconnectée.",
++    "handoffTitle": "Relais navigateur",
++    "handoffOpen": "Ouvrir le navigateur"
++  },
+   "code": {
+     "fallbackLanguage": "code",
+     "copyAria": "Copier le code",
+diff --git a/webui/src/i18n/locales/he/common.json b/webui/src/i18n/locales/he/common.json
+index 07a76115c..a1cddee18 100644
+--- a/webui/src/i18n/locales/he/common.json
++++ b/webui/src/i18n/locales/he/common.json
+@@ -2354,6 +2354,7 @@
+       "editing": "עורך",
+       "command": "מריץ פקודה",
+       "webSearch": "מחפש ברשת",
++      "browserHandoff": "ממתין לקלט בדפדפן",
+       "webFetch": "קורא דף",
+       "subagent": "מריץ משימת משנה",
+       "mcp": "קורא ל-{{name}}",
+@@ -2445,6 +2446,19 @@
+     "resize": "שינוי גודל תצוגת הקובץ",
+     "truncated": "התצוגה מקוצרת בגלל גודל הקובץ."
+   },
++  "browserView": {
++    "aria": "תצוגה חיה של הדפדפן",
++    "title": "דפדפן",
++    "open": "פתיחת הדפדפן",
++    "close": "סגירת הדפדפן",
++    "resize": "שינוי גודל חלונית הדפדפן",
++    "connecting": "מתחבר לדפדפן...",
++    "disconnected": "תצוגת הדפדפן התנתקה.",
++    "reconnect": "התחברות מחדש",
++    "reconnected": "תצוגת הדפדפן חוברה מחדש.",
++    "handoffTitle": "מסירת הדפדפן",
++    "handoffOpen": "פתיחת הדפדפן"
++  },
+   "code": {
+     "fallbackLanguage": "קוד",
+     "copyAria": "העתקת קוד",
+diff --git a/webui/src/i18n/locales/id/common.json b/webui/src/i18n/locales/id/common.json
+index eb47719c8..f168d8cd2 100644
+--- a/webui/src/i18n/locales/id/common.json
++++ b/webui/src/i18n/locales/id/common.json
+@@ -2349,6 +2349,7 @@
+       "editing": "Mengedit",
+       "command": "Menjalankan perintah",
+       "webSearch": "Mencari di web",
++      "browserHandoff": "Menunggu masukan di browser",
+       "webFetch": "Membaca halaman",
+       "subagent": "Menjalankan subtugas",
+       "mcp": "Memanggil {{name}}",
+@@ -2436,6 +2437,19 @@
+     "resize": "Ubah ukuran pratinjau file",
+     "truncated": "Pratinjau dipotong karena file ini besar."
+   },
++  "browserView": {
++    "aria": "Tampilan langsung browser",
++    "title": "Browser",
++    "open": "Buka browser",
++    "close": "Tutup browser",
++    "resize": "Ubah ukuran panel browser",
++    "connecting": "Menghubungkan ke browser...",
++    "disconnected": "Tampilan browser terputus.",
++    "reconnect": "Hubungkan kembali",
++    "reconnected": "Tampilan browser tersambung kembali.",
++    "handoffTitle": "Serah terima browser",
++    "handoffOpen": "Buka browser"
++  },
+   "code": {
+     "fallbackLanguage": "kode",
+     "copyAria": "Salin kode",
+diff --git a/webui/src/i18n/locales/ja/common.json b/webui/src/i18n/locales/ja/common.json
+index 3e0905c2b..39084d9ec 100644
+--- a/webui/src/i18n/locales/ja/common.json
++++ b/webui/src/i18n/locales/ja/common.json
+@@ -2349,6 +2349,7 @@
+       "editing": "編集中",
+       "command": "コマンド実行中",
+       "webSearch": "ウェブ検索中",
++      "browserHandoff": "ブラウザでの入力を待機中",
+       "webFetch": "ページ読み込み中",
+       "subagent": "サブタスク実行中",
+       "mcp": "{{name}} を呼び出し中",
+@@ -2436,6 +2437,19 @@
+     "resize": "ファイルプレビューの幅を変更",
+     "truncated": "ファイルが大きいため、プレビューは途中まで表示されています。"
+   },
++  "browserView": {
++    "aria": "ブラウザのライブビュー",
++    "title": "ブラウザ",
++    "open": "ブラウザを開く",
++    "close": "ブラウザを閉じる",
++    "resize": "ブラウザパネルのサイズを変更",
++    "connecting": "ブラウザに接続しています...",
++    "disconnected": "ブラウザビューが切断されました。",
++    "reconnect": "再接続",
++    "reconnected": "ブラウザビューが再接続されました。",
++    "handoffTitle": "ブラウザの引き継ぎ",
++    "handoffOpen": "ブラウザを開く"
++  },
+   "code": {
+     "fallbackLanguage": "コード",
+     "copyAria": "コードをコピー",
+diff --git a/webui/src/i18n/locales/ko/common.json b/webui/src/i18n/locales/ko/common.json
+index 2f3b4d9e3..423358758 100644
+--- a/webui/src/i18n/locales/ko/common.json
++++ b/webui/src/i18n/locales/ko/common.json
+@@ -2349,6 +2349,7 @@
+       "editing": "수정 중",
+       "command": "명령 실행 중",
+       "webSearch": "웹 검색 중",
++      "browserHandoff": "브라우저 입력 대기 중",
+       "webFetch": "페이지 읽는 중",
+       "subagent": "하위 작업 실행 중",
+       "mcp": "{{name}} 호출 중",
+@@ -2436,6 +2437,19 @@
+     "resize": "파일 미리보기 크기 조절",
+     "truncated": "파일이 커서 미리보기가 잘렸습니다."
+   },
++  "browserView": {
++    "aria": "브라우저 실시간 보기",
++    "title": "브라우저",
++    "open": "브라우저 열기",
++    "close": "브라우저 닫기",
++    "resize": "브라우저 패널 크기 조절",
++    "connecting": "브라우저에 연결 중...",
++    "disconnected": "브라우저 보기 연결이 끊어졌습니다.",
++    "reconnect": "다시 연결",
++    "reconnected": "브라우저 보기가 다시 연결되었습니다.",
++    "handoffTitle": "브라우저 인계",
++    "handoffOpen": "브라우저 열기"
++  },
+   "code": {
+     "fallbackLanguage": "코드",
+     "copyAria": "코드 복사",
+diff --git a/webui/src/i18n/locales/pt-BR/common.json b/webui/src/i18n/locales/pt-BR/common.json
+index 314965452..68a051b9f 100644
+--- a/webui/src/i18n/locales/pt-BR/common.json
++++ b/webui/src/i18n/locales/pt-BR/common.json
+@@ -2349,6 +2349,7 @@
+       "editing": "Editando",
+       "command": "Executando comando",
+       "webSearch": "Buscando na web",
++      "browserHandoff": "Aguardando entrada no navegador",
+       "webFetch": "Lendo página",
+       "subagent": "Executando subtarefa",
+       "mcp": "Chamando {{name}}",
+@@ -2436,6 +2437,19 @@
+     "resize": "Redimensionar pré-visualização de arquivo",
+     "truncated": "A pré-visualização foi truncada porque este arquivo é grande."
+   },
++  "browserView": {
++    "aria": "Visualização ao vivo do navegador",
++    "title": "Navegador",
++    "open": "Abrir navegador",
++    "close": "Fechar navegador",
++    "resize": "Redimensionar o painel do navegador",
++    "connecting": "Conectando ao navegador...",
++    "disconnected": "A visualização do navegador foi desconectada.",
++    "reconnect": "Reconectar",
++    "reconnected": "A visualização do navegador foi reconectada.",
++    "handoffTitle": "Revezamento no navegador",
++    "handoffOpen": "Abrir navegador"
++  },
+   "code": {
+     "fallbackLanguage": "código",
+     "copyAria": "Copiar código",
+diff --git a/webui/src/i18n/locales/ru/common.json b/webui/src/i18n/locales/ru/common.json
+index d055178bb..88594246f 100644
+--- a/webui/src/i18n/locales/ru/common.json
++++ b/webui/src/i18n/locales/ru/common.json
+@@ -2085,6 +2085,7 @@
+       "editing": "Редактирует",
+       "command": "Выполняет команду",
+       "webSearch": "Ищет в интернете",
++      "browserHandoff": "Ждёт ввода в браузере",
+       "webFetch": "Читает страницу",
+       "subagent": "Выполняет подзадачу",
+       "mcp": "Вызывает {{name}}",
+@@ -2454,6 +2455,19 @@
+     "resize": "Изменить размер предпросмотра",
+     "truncated": "Содержимое предпросмотра обрезано из-за большого размера файла."
+   },
++  "browserView": {
++    "aria": "Живой просмотр браузера",
++    "title": "Браузер",
++    "open": "Открыть браузер",
++    "close": "Закрыть браузер",
++    "resize": "Изменить размер панели браузера",
++    "connecting": "Подключение к браузеру...",
++    "disconnected": "Просмотр браузера отключён.",
++    "reconnect": "Переподключиться",
++    "reconnected": "Просмотр браузера переподключён.",
++    "handoffTitle": "Передача браузера",
++    "handoffOpen": "Открыть браузер"
++  },
+   "code": {
+     "fallbackLanguage": "код",
+     "copyAria": "Копировать код",
+diff --git a/webui/src/i18n/locales/vi/common.json b/webui/src/i18n/locales/vi/common.json
+index 64a9c0e05..c5d150afb 100644
+--- a/webui/src/i18n/locales/vi/common.json
++++ b/webui/src/i18n/locales/vi/common.json
+@@ -2349,6 +2349,7 @@
+       "editing": "Đang sửa",
+       "command": "Đang chạy lệnh",
+       "webSearch": "Đang tìm web",
++      "browserHandoff": "Đang chờ thao tác trong trình duyệt",
+       "webFetch": "Đang đọc trang",
+       "subagent": "Đang chạy tác vụ con",
+       "mcp": "Đang gọi {{name}}",
+@@ -2436,6 +2437,19 @@
+     "resize": "Đổi kích thước bản xem trước tệp",
+     "truncated": "Bản xem trước bị cắt vì tệp này lớn."
+   },
++  "browserView": {
++    "aria": "Xem trực tiếp trình duyệt",
++    "title": "Trình duyệt",
++    "open": "Mở trình duyệt",
++    "close": "Đóng trình duyệt",
++    "resize": "Thay đổi kích thước bảng trình duyệt",
++    "connecting": "Đang kết nối tới trình duyệt...",
++    "disconnected": "Chế độ xem trình duyệt đã ngắt kết nối.",
++    "reconnect": "Kết nối lại",
++    "reconnected": "Chế độ xem trình duyệt đã kết nối lại.",
++    "handoffTitle": "Bàn giao trình duyệt",
++    "handoffOpen": "Mở trình duyệt"
++  },
+   "code": {
+     "fallbackLanguage": "mã",
+     "copyAria": "Sao chép mã",
+diff --git a/webui/src/i18n/locales/zh-CN/common.json b/webui/src/i18n/locales/zh-CN/common.json
+index d2d1b4718..2a0e17250 100644
+--- a/webui/src/i18n/locales/zh-CN/common.json
++++ b/webui/src/i18n/locales/zh-CN/common.json
+@@ -2082,6 +2082,7 @@
+       "editing": "编辑中",
+       "command": "运行命令",
+       "webSearch": "搜索网页",
++      "browserHandoff": "等待浏览器操作",
+       "webFetch": "读取网页",
+       "subagent": "运行子代理",
+       "mcp": "调用 {{name}}",
+@@ -2436,6 +2437,19 @@
+     "resize": "调整文件预览宽度",
+     "truncated": "文件较大，当前只显示前半部分预览。"
+   },
++  "browserView": {
++    "aria": "浏览器实时视图",
++    "title": "浏览器",
++    "open": "打开浏览器",
++    "close": "关闭浏览器",
++    "resize": "调整浏览器面板大小",
++    "connecting": "正在连接浏览器...",
++    "disconnected": "浏览器视图已断开。",
++    "reconnect": "重新连接",
++    "reconnected": "浏览器视图已重新连接。",
++    "handoffTitle": "浏览器接管",
++    "handoffOpen": "打开浏览器"
++  },
+   "code": {
+     "fallbackLanguage": "代码",
+     "copyAria": "复制代码",
+diff --git a/webui/src/i18n/locales/zh-TW/common.json b/webui/src/i18n/locales/zh-TW/common.json
+index 58ac89487..94adbbb55 100644
+--- a/webui/src/i18n/locales/zh-TW/common.json
++++ b/webui/src/i18n/locales/zh-TW/common.json
+@@ -2349,6 +2349,7 @@
+       "editing": "編輯中",
+       "command": "執行命令",
+       "webSearch": "搜尋網頁",
++      "browserHandoff": "等待瀏覽器操作",
+       "webFetch": "讀取網頁",
+       "subagent": "執行子代理",
+       "mcp": "呼叫 {{name}}",
+@@ -2436,6 +2437,19 @@
+     "resize": "調整檔案預覽寬度",
+     "truncated": "檔案較大，因此預覽內容已截斷。"
+   },
++  "browserView": {
++    "aria": "瀏覽器即時檢視",
++    "title": "瀏覽器",
++    "open": "開啟瀏覽器",
++    "close": "關閉瀏覽器",
++    "resize": "調整瀏覽器面板大小",
++    "connecting": "正在連線瀏覽器...",
++    "disconnected": "瀏覽器檢視已中斷。",
++    "reconnect": "重新連線",
++    "reconnected": "瀏覽器檢視已重新連線。",
++    "handoffTitle": "瀏覽器接管",
++    "handoffOpen": "開啟瀏覽器"
++  },
+   "code": {
+     "fallbackLanguage": "程式碼",
+     "copyAria": "複製程式碼",
+diff --git a/webui/src/icons/index.tsx b/webui/src/icons/index.tsx
+index f235b360a..d606cb637 100644
+--- a/webui/src/icons/index.tsx
++++ b/webui/src/icons/index.tsx
+@@ -139,6 +139,7 @@ export const LogOut = /*#__PURE__*/ createIcon("log-out", <><path d="M6.5 2.5H4.
+ export const Bell = /*#__PURE__*/ createIcon("bell", <><path d="M12.25 10.5H3.75C3.15 10.5 2.85 9.85 3.25 9.4L4 8.5V6.5C4 4.25 5.75 2.5 8 2.5C10.25 2.5 12 4.25 12 6.5V8.5L12.75 9.4C13.15 9.85 12.85 10.5 12.25 10.5Z"/><path d="M6.65 12.75C7 13.3 7.45 13.6 8 13.6C8.55 13.6 9 13.3 9.35 12.75" fill="none"/></>);
+ export const BellRing = /*#__PURE__*/ createIcon("bell-ring", <><path d="M11.75 10.65H4.25C3.7 10.65 3.45 10.05 3.8 9.65L4.5 8.75V6.9C4.5 4.9 6.05 3.4 8 3.4C9.95 3.4 11.5 4.9 11.5 6.9V8.75L12.2 9.65C12.55 10.05 12.3 10.65 11.75 10.65Z"/><path d="M6.8 12.75C7.1 13.25 7.5 13.5 8 13.5C8.5 13.5 8.9 13.25 9.2 12.75M3.5 3.15C2.55 4 2 5.2 2 6.5M12.5 3.15C13.45 4 14 5.2 14 6.5" fill="none"/></>);
+ export const Monitor = /*#__PURE__*/ createIcon("monitor", <><path d="M10.86 2.5c1.21 0 1.82 0 2.26 0.27a1.85 1.85 0 0 1 0.61 0.61c0.27 0.44 0.27 1.05 0.27 2.27L14 7.61c0 1.21 0 1.82-0.27 2.26a1.85 1.85 0 0 1-0.61 0.61c-0.44 0.27-1.05 0.27-2.27 0.27L5.14 10.75c-1.21 0-1.82 0-2.26-0.27a1.85 1.85 0 0 1-0.61-0.61c-0.27-0.44-0.27-1.05-0.27-2.27L2 5.64c0-1.21 0-1.82 0.27-2.26a1.85 1.85 0 0 1 0.61-0.61c0.44-0.27 1.05-0.27 2.27-0.27Z"/><path d="M8 10.75V13.5M5.25 13.5H10.75" fill="none"/></>);
++export const Browser = /*#__PURE__*/ createIcon("browser", <><path d="M8.74 2.5c1.83 0 2.75 0 3.42 0.41a2.8 2.8 0 0 1 0.93 0.93c0.41 0.67 0.41 1.59 0.41 3.42L13.5 8.74c0 1.83 0 2.75-0.41 3.42a2.8 2.8 0 0 1-0.93 0.93c-0.67 0.41-1.59 0.41-3.42 0.41L7.26 13.5c-1.83 0-2.75 0-3.42-0.41a2.8 2.8 0 0 1-0.93-0.93c-0.41-0.67-0.41-1.59-0.41-3.42L2.5 7.26c0-1.83 0-2.75 0.41-3.42a2.8 2.8 0 0 1 0.93-0.93c0.67-0.41 1.59-0.41 3.42-0.41Z"/><path d="M2.5 6.5H13.5" fill="none"/><circle cx="4.75" cy="4.5" r="0.75" fill="currentColor" stroke="none"/><circle cx="6.9" cy="4.5" r="0.75" fill="currentColor" stroke="none"/></>);
+ export const Terminal = /*#__PURE__*/ createIcon("terminal", <><path d="M8.74 2.5c1.83 0 2.75 0 3.42 0.41a2.8 2.8 0 0 1 0.93 0.93c0.41 0.67 0.41 1.59 0.41 3.42L13.5 8.74c0 1.83 0 2.75-0.41 3.42a2.8 2.8 0 0 1-0.93 0.93c-0.67 0.41-1.59 0.41-3.42 0.41L7.26 13.5c-1.83 0-2.75 0-3.42-0.41a2.8 2.8 0 0 1-0.93-0.93c-0.41-0.67-0.41-1.59-0.41-3.42L2.5 7.26c0-1.83 0-2.75 0.41-3.42a2.8 2.8 0 0 1 0.93-0.93c0.67-0.41 1.59-0.41 3.42-0.41Z"/><path d="M5.25 6L7.5 8L5.25 10M8.5 10H11" fill="none"/></>);
+ export const Building2 = /*#__PURE__*/ createIcon("building", <><path d="M3.5 13.2V3.8C3.5 2.8 4.1 2.2 5.1 2.2H10.9C11.9 2.2 12.5 2.8 12.5 3.8V13.2M2.25 13.2H13.75"/><path d="M6.5 13.2V10.7H9.5V13.2M6.25 5.2H6.3M9.75 5.2H9.8M6.25 7.95H6.3M9.75 7.95H9.8" fill="none"/></>);
+ export const PackagePlus = /*#__PURE__*/ createIcon("package-plus", <><path d="M7.25 13.2L3 10.8V5.05L8 2.3L13 5.05V7.05" fill="none"/><path d="M3.15 5.15L8 7.8L12.85 5.15M8 7.8V13.05" fill="none"/><path d="M11.6 9.1V13.6M9.35 11.35H13.85" fill="none"/></>);
+diff --git a/webui/src/icons/svg/browser.svg b/webui/src/icons/svg/browser.svg
+new file mode 100644
+index 000000000..7dbfc5c57
+--- /dev/null
++++ b/webui/src/icons/svg/browser.svg
+@@ -0,0 +1 @@
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M8.74 2.5c1.83 0 2.75 0 3.42 0.41a2.8 2.8 0 0 1 0.93 0.93c0.41 0.67 0.41 1.59 0.41 3.42L13.5 8.74c0 1.83 0 2.75-0.41 3.42a2.8 2.8 0 0 1-0.93 0.93c-0.67 0.41-1.59 0.41-3.42 0.41L7.26 13.5c-1.83 0-2.75 0-3.42-0.41a2.8 2.8 0 0 1-0.93-0.93c-0.41-0.67-0.41-1.59-0.41-3.42L2.5 7.26c0-1.83 0-2.75 0.41-3.42a2.8 2.8 0 0 1 0.93-0.93c0.67-0.41 1.59-0.41 3.42-0.41Z"/><path d="M2.5 6.5H13.5" fill="none"/><circle cx="4.75" cy="4.5" r="0.75" fill="currentColor" stroke="none"/><circle cx="6.9" cy="4.5" r="0.75" fill="currentColor" stroke="none"/></svg>
+diff --git a/webui/src/lib/api.ts b/webui/src/lib/api.ts
+index 25d07e82e..928604ded 100644
+--- a/webui/src/lib/api.ts
++++ b/webui/src/lib/api.ts
+@@ -685,6 +685,15 @@ export async function fetchFilePreviewAvailability(
+   return payload.available !== false;
+ }
+ 
++export async function fetchBrowserViewAvailability(token: string): Promise<boolean> {
++  const payload = await request<{ available?: boolean }>(
++    "/api/webui/browser-view",
++    token,
++    { cache: "no-store" },
++  );
++  return payload.available === true;
++}
++
+ export async function fetchSessionAutomations(
+   token: string,
+   key: string,
+diff --git a/webui/src/lib/types.ts b/webui/src/lib/types.ts
+index 34be96d12..af2288603 100644
+--- a/webui/src/lib/types.ts
++++ b/webui/src/lib/types.ts
+@@ -1916,6 +1916,14 @@ export type FilePreviewPayload = FilePreviewMetadata & (
+   | { kind: "image"; mime_type: string; data_url: string }
+ );
+ 
++/** One-time credential for the browser live-view WebSocket, issued over the chat socket. */
++export interface BrowserViewTicket {
++  token: string;
++  expires_in: number;
++  ws_path: string;
++  ws_url: string;
++}
++
+ export type Outbound =
+   | { type: "new_chat"; workspace_scope?: WorkspaceScopePayload; request_id?: string }
+   | { type: "new_temporary_chat"; request_id?: string }
+diff --git a/webui/src/tests/browser-handoff.test.tsx b/webui/src/tests/browser-handoff.test.tsx
+new file mode 100644
+index 000000000..bfa27bc23
+--- /dev/null
++++ b/webui/src/tests/browser-handoff.test.tsx
+@@ -0,0 +1,81 @@
++import { cleanup, fireEvent, render, screen } from "@testing-library/react";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++
++import { BrowserHandoffRow } from "@/components/thread/activity/BrowserHandoffRow";
++import { BrowserPanelContext } from "@/components/thread/activity/browser-panel-context";
++import {
++  buildTrajectoryGraph,
++  describeLiveTrajectoryActivity,
++} from "@/components/thread/activity/trajectory-graph-model";
++import i18n, { setAppLanguage } from "@/i18n";
++import type { FileEditSummary } from "@/components/thread/activity/FileEditRow";
++import type { McpServer } from "@/components/thread/activity/tool-event-utils";
++import type { CliAppInfo, ToolProgressEvent, UIMessage } from "@/lib/types";
++
++const EMPTY_EDITS = new Map<string, FileEditSummary[]>();
++const EMPTY_CLI = new Map<string, CliAppInfo>();
++const EMPTY_MCP = new Map<string, McpServer>();
++
++function traceMessage(id: string, toolEvents: ToolProgressEvent[]): UIMessage {
++  return { id, role: "tool", kind: "trace", content: "", traces: [], toolEvents, createdAt: 1 };
++}
++
++describe("BrowserHandoffRow", () => {
++  beforeEach(async () => {
++    cleanup();
++    await setAppLanguage("en");
++  });
++  afterEach(cleanup);
++
++  it("shows the reason and opens the browser panel from the handoff card", () => {
++    const openBrowser = vi.fn();
++    render(
++      <BrowserPanelContext.Provider value={openBrowser}>
++        <BrowserHandoffRow reason="solve the CAPTCHA on the login page" anchorIndex={2} />
++      </BrowserPanelContext.Provider>,
++    );
++    expect(screen.getByTestId("browser-handoff-row")).toHaveAttribute("data-trajectory-anchor", "2");
++    expect(screen.getByText("Browser handoff")).toBeInTheDocument();
++    expect(screen.getByText("solve the CAPTCHA on the login page")).toBeInTheDocument();
++    fireEvent.click(screen.getByRole("button", { name: "Open browser" }));
++    expect(openBrowser).toHaveBeenCalledOnce();
++  });
++
++  it("hides the action when the gateway has no browser view, and marks errors", () => {
++    render(<BrowserHandoffRow reason="enter the 2FA code" />);
++    expect(screen.queryByRole("button", { name: "Open browser" })).not.toBeInTheDocument();
++    expect(screen.getByText("enter the 2FA code")).toBeInTheDocument();
++
++    cleanup();
++    render(<BrowserHandoffRow reason="" error />);
++    expect(screen.getByText("Browser handoff")).toBeInTheDocument();
++    expect(screen.queryByRole("button", { name: "Open browser" })).not.toBeInTheDocument();
++  });
++});
++
++describe("browser_request_human trajectory", () => {
++  it("renders the handoff as its own persisted card instead of a generic tool row", async () => {
++    await setAppLanguage("en");
++    const handoff: ToolProgressEvent = {
++      call_id: "handoff-1",
++      name: "browser_request_human",
++      arguments: { reason: "confirm the payment" },
++      phase: "end",
++    };
++    const graph = buildTrajectoryGraph([traceMessage("t1", [handoff])], EMPTY_EDITS, false, undefined, EMPTY_CLI);
++    const row = graph.rows.find((entry) => entry.kind === "browser-handoff");
++    expect(row).toBeDefined();
++    expect(row!.payload).toEqual({ type: "browser-handoff", reason: "confirm the payment" });
++    expect(graph.rows.some((entry) => entry.kind === "tool")).toBe(false);
++    expect(graph.stats.other).toBe(1);
++
++    const live = buildTrajectoryGraph(
++      [traceMessage("t1", [{ ...handoff, phase: "start" }])],
++      EMPTY_EDITS,
++      true,
++      undefined,
++      EMPTY_CLI,
++    );
++    expect(describeLiveTrajectoryActivity(live, EMPTY_MCP, i18n.t)).toContain("Waiting for browser input");
++  });
++});
+diff --git a/webui/src/tests/browser-panel.test.tsx b/webui/src/tests/browser-panel.test.tsx
+new file mode 100644
+index 000000000..6d5b5ecc3
+--- /dev/null
++++ b/webui/src/tests/browser-panel.test.tsx
+@@ -0,0 +1,145 @@
++import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++
++import { BrowserPanel } from "@/components/BrowserPanel";
++import { ToastProvider } from "@/components/ui/toast";
++import { setAppLanguage } from "@/i18n";
++import type { NanobotClient } from "@/lib/nanobot-client";
++import type { BrowserViewTicket } from "@/lib/types";
++
++const { FakeRFB, sessions } = vi.hoisted(() => {
++  type Listener = (event: { type: string; detail?: unknown }) => void;
++  class FakeRFB {
++    static sessions: FakeRFB[] = [];
++    target: HTMLElement;
++    url: string;
++    options: { wsProtocols?: string[] };
++    listeners = new Map<string, Set<Listener>>();
++    scaleViewport = false;
++    resizeSession = false;
++    viewOnly = false;
++    disconnected = false;
++    constructor(target: HTMLElement, url: string, options: { wsProtocols?: string[] }) {
++      this.target = target;
++      this.url = url;
++      this.options = options;
++      FakeRFB.sessions.push(this);
++    }
++    addEventListener(type: string, listener: Listener) {
++      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
++      this.listeners.get(type)!.add(listener);
++    }
++    removeEventListener() {}
++    disconnect() {
++      this.disconnected = true;
++    }
++    emit(type: "connect" | "disconnect" | "securityfailure", detail?: { reason?: string }) {
++      for (const listener of this.listeners.get(type) ?? []) listener({ type, detail });
++    }
++  }
++  return { FakeRFB, sessions: FakeRFB.sessions };
++});
++
++vi.mock("@novnc/novnc", () => ({ default: FakeRFB }));
++
++const ticket: BrowserViewTicket = {
++  token: "nbwt_view",
++  expires_in: 300,
++  ws_path: "/webui/browser-view",
++  ws_url: "ws://127.0.0.1:8765/webui/browser-view",
++};
++
++function makeClient() {
++  return {
++    requestMutation: vi.fn().mockResolvedValue({ ...ticket }),
++  } as unknown as NanobotClient;
++}
++
++function view(client: NanobotClient, onUnavailable: () => void = vi.fn()) {
++  return (
++    <ToastProvider>
++      <BrowserPanel
++        client={client}
++        width={640}
++        onResizeStart={() => {}}
++        onClose={() => {}}
++        onUnavailable={onUnavailable}
++      />
++    </ToastProvider>
++  );
++}
++
++describe("BrowserPanel", () => {
++  beforeEach(async () => {
++    cleanup();
++    sessions.length = 0;
++    await setAppLanguage("en");
++  });
++  afterEach(cleanup);
++
++  it("starts a noVNC session with a one-time ticket and disconnects it on unmount", async () => {
++    const client = makeClient();
++    const { unmount } = render(view(client));
++    await screen.findByRole("status");
++    await waitFor(() => expect(sessions.length).toBe(1));
++    const session = sessions[0]!;
++    expect(client.requestMutation).toHaveBeenCalledWith("browser_view.ticket", {});
++    expect(session.url).toBe("ws://127.0.0.1:8765/webui/browser-view?token=nbwt_view");
++    expect(session.options.wsProtocols).toEqual(["binary"]);
++    expect(session.scaleViewport).toBe(true);
++    expect(session.resizeSession).toBe(false);
++    expect(session.target.querySelector("canvas")).toBeNull();
++
++    act(() => session.emit("connect"));
++    await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
++
++    unmount();
++    expect(session.disconnected).toBe(true);
++  });
++
++  it("shows a reconnect toast when the view drops, then reconnects with a fresh ticket", async () => {
++    const client = makeClient();
++    const onUnavailable = vi.fn();
++    render(view(client, onUnavailable));
++    await waitFor(() => expect(sessions.length).toBe(1));
++    const first = sessions[0]!;
++    act(() => first.emit("connect"));
++    await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
++
++    act(() => first.emit("disconnect"));
++    await screen.findByRole("alert");
++    expect(screen.getByText("Browser view disconnected.")).toBeInTheDocument();
++    expect(onUnavailable).toHaveBeenCalled();
++    expect(first.disconnected).toBe(false);
++
++    fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
++    await waitFor(() => expect(sessions.length).toBe(2));
++    expect(client.requestMutation).toHaveBeenCalledTimes(2);
++    act(() => sessions[1]!.emit("connect"));
++    // The recovery notice mentions the restored session once.
++    await screen.findByText("Browser view reconnected.");
++    await waitFor(() => expect(screen.queryByText("Browser view disconnected.")).not.toBeInTheDocument());
++  });
++
++  it("surfaces ticket and handshake failures through the panel toast", async () => {
++    const failing = {
++      requestMutation: vi.fn().mockRejectedValue(new Error("browser view unavailable")),
++    } as unknown as NanobotClient;
++    const onUnavailable = vi.fn();
++    render(view(failing, onUnavailable));
++    await screen.findByRole("alert");
++    expect(screen.getByText("browser view unavailable")).toBeInTheDocument();
++    expect(screen.getByRole("button", { name: "Reconnect" })).toBeInTheDocument();
++    expect(onUnavailable).toHaveBeenCalled();
++
++    cleanup();
++    sessions.length = 0;
++
++    const security = makeClient();
++    render(view(security));
++    await waitFor(() => expect(sessions.length).toBe(1));
++    act(() => sessions[0]!.emit("securityfailure", { reason: "VNC server closed connection" }));
++    await screen.findByRole("alert");
++    expect(screen.getByText("VNC server closed connection")).toBeInTheDocument();
++  });
++});
+diff --git a/webui/src/types/novnc.d.ts b/webui/src/types/novnc.d.ts
+new file mode 100644
+index 000000000..92870844c
+--- /dev/null
++++ b/webui/src/types/novnc.d.ts
+@@ -0,0 +1,40 @@
++/** Minimal surface of the pinned @novnc/novnc RFB client used by the Browser panel. */
++declare module "@novnc/novnc" {
++  export interface RFBOptions {
++    shared?: boolean;
++    repeaterID?: string;
++    credentials?: { username?: string; password?: string; target?: string };
++    wsProtocols?: string[];
++  }
++
++  export interface RFBDisconnectDetail {
++    clean: boolean;
++  }
++
++  export interface RFBSecurityFailureDetail {
++    status: number;
++    reason?: string;
++  }
++
++  export default class RFB {
++    constructor(target: HTMLElement, urlOrChannel: string | WebSocket, options?: RFBOptions);
++    scaleViewport: boolean;
++    resizeSession: boolean;
++    viewOnly: boolean;
++    focusOnClick: boolean;
++    clipViewport: boolean;
++    showDotCursor: boolean;
++    background: string;
++    qualityLevel: number;
++    compressionLevel: number;
++    addEventListener(type: "connect", listener: (event: CustomEvent<void>) => void): void;
++    addEventListener(type: "disconnect", listener: (event: CustomEvent<RFBDisconnectDetail>) => void): void;
++    addEventListener(type: "securityfailure", listener: (event: CustomEvent<RFBSecurityFailureDetail>) => void): void;
++    addEventListener(type: "credentialsrequired", listener: (event: CustomEvent<{ types: string[] }>) => void): void;
++    addEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
++    removeEventListener(type: string, listener: EventListenerOrEventListenerObject): void;
++    disconnect(): void;
++    focus(): void;
++    blur(): void;
++  }
++}
+diff --git a/webui/vite.config.ts b/webui/vite.config.ts
+index a43542cdc..a6dc31e37 100644
+--- a/webui/vite.config.ts
++++ b/webui/vite.config.ts
+@@ -193,6 +193,7 @@ export default defineConfig(({ mode }) => {
+       dedupe: ["react", "react-dom", "react-i18next", "qrcode"],
+     },
+     optimizeDeps: {
++      esbuildOptions: { supported: { "top-level-await": true } },
+       // Pre-bundle Dialog up front, including lazy settings/sheets. Excluding
+       // it splits its layer/focus state from optimized Popover and DropdownMenu,
+       // so nested overlays can dismiss the wrong layer in development.
+@@ -205,6 +206,10 @@ export default defineConfig(({ mode }) => {
+         "pele/lazy", "saxes", "css-tree/parser", "css-tree/walker", "css-tree/generator",
+       ],
+     },
++    // noVNC detects WebCodecs support with a top-level await. It only loads in the
++    // lazy Browser panel chunk, and every browser that can run that panel supports
++    // top-level await, so let esbuild keep it instead of failing the build target.
++    esbuild: { supported: { "top-level-await": true } },
+     worker: { format: "es", plugins: () => [specializePierreDiffWorker()] },
+     build: {
+       outDir: path.resolve(__dirname, "../nanobot/web/dist"),

@@ -17,7 +17,6 @@ A Docker build extra that puts headless LibreOffice and a set of fonts inside yo
 
 <!-- Screenshots will be added. -->
 
-![Document conversion in the container](screenshots/1.png)
 
 ## Install
 

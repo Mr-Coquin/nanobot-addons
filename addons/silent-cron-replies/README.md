@@ -17,8 +17,6 @@ Scheduled checks that know when to keep quiet: a cron-triggered agent can end it
 
 <!-- Screenshots will be added. -->
 
-![A cron run staying silent](screenshots/1.png)
-![A cron run that does report](screenshots/2.png)
 
 ## Install
 

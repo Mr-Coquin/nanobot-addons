@@ -17,8 +17,6 @@ Voice replies on Telegram and in the WebUI: the agent's answers are also spoken 
 
 <!-- Screenshots will be added. -->
 
-![Spoken reply in the WebUI](screenshots/1.png)
-![Voice message on Telegram](screenshots/2.png)
 
 ## Install
 

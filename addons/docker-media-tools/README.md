@@ -17,7 +17,6 @@ A Docker build extra that puts media tools — ffmpeg, Node.js and yt-dlp — in
 
 <!-- Screenshots will be added. -->
 
-![Tools available in the container](screenshots/1.png)
 
 ## Install
 

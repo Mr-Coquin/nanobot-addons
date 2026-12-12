@@ -23,8 +23,6 @@ Browse, download and upload the files of a chat's workspace directly from the We
 
 <!-- Screenshots will be added. -->
 
-![File manager — folder view](screenshots/1.png)
-![File manager — upload dialog](screenshots/2.png)
 
 ## Install
 

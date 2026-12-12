@@ -24,23 +24,16 @@ git am /path/to/nanobot-addons/addons/<add-on>/patches/*.patch
 
 If `git am` fails partway, run `git am --abort` and check that your base commit matches the pinned one.
 
-## 3. Build the image
+## 3. Build and run
+
+Build and start the image with the repository's own `docker-compose.yml`, exactly as for upstream nanobot. Some add-ons need a build argument (for example `NANOBOT_SYSTEM_TOOLS=browser`); their README says so.
 
 ```bash
-docker build -t nanobot:patched .
+docker compose build
+docker compose up -d
 ```
 
-## 4. Run it
-
-Run the built image the same way you run upstream nanobot — same volumes, same `config.json`. The patched image is a drop-in replacement:
-
-```bash
-docker run -d --name nanobot \
-  -v /path/to/config:/root/.nanobot \
-  nanobot:patched
-```
-
-If you use `docker compose`, just point the existing service at the `nanobot:patched` image.
+Your existing data volume and `config.json` keep working: patching changes only the image.
 
 ## Updating when upstream moves
 

@@ -1,0 +1,182 @@
+From 53050f5d8e7b510f19e604803102ec91b63150d6 Mon Sep 17 00:00:00 2001
+From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 19:19:20 +0200
+Subject: [PATCH 3/7] feat(docker): add browser takeover mode with a noVNC live
+ view
+
+NANOBOT_BROWSER_TAKEOVER=1 runs Chromium headed on a virtual display,
+keeps a persistent profile and serves a password-protected noVNC view,
+so a person can solve CAPTCHAs, log in or enter codes for the agent.
+---
+ docs/deployment.md             | 48 +++++++++++++++++++-
+ scripts/docker_system_tools.sh | 80 +++++++++++++++++++++++++++++++++-
+ 2 files changed, 124 insertions(+), 4 deletions(-)
+
+diff --git a/docs/deployment.md b/docs/deployment.md
+index b5a3576f5..303ee2708 100644
+--- a/docs/deployment.md
++++ b/docs/deployment.md
+@@ -74,12 +74,12 @@ NANOBOT_SYSTEM_TOOLS=<group>,<group> docker compose build
+ 
+ | Group | Installs | Use it for |
+ | --- | --- | --- |
+-| `browser` | Headless Chromium + Playwright MCP | Browsing sites, filling forms, screenshots |
++| `browser` | Chromium + Playwright MCP, live view (Xvfb, x11vnc, noVNC) | Browsing sites, filling forms, screenshots, human takeover |
+ 
+ <details>
+ <summary>Use the browser group</summary>
+ 
+-The group adds about 1.8 GB to the image and installs a `nanobot-browser-mcp` wrapper. Add the server to `~/.nanobot/config.json`, then restart the gateway:
++The group adds about 2.1 GB to the image and installs a `nanobot-browser-mcp` wrapper. Add the server to `~/.nanobot/config.json`, then restart the gateway:
+ 
+ ```json
+ {
+@@ -99,6 +99,50 @@ The group adds about 1.8 GB to the image and installs a `nanobot-browser-mcp` wr
+ - **Output files:** Screenshots and other browser output go to `~/.nanobot/workspace/browser`. Add `--output-dir` to `args` to write them elsewhere.
+ - **No browser sandbox:** Pages run without a Chromium sandbox inside the container, so do not point the browser at untrusted sites with logged-in sessions.
+ 
++<details>
++<summary>Takeover mode: let a human finish a step</summary>
++
++`NANOBOT_BROWSER_TAKEOVER=1` runs the browser headed on a virtual display and serves a password-protected live view (Xvfb, x11vnc, noVNC). A person can then solve a CAPTCHA, log in or type a one-time code, and the agent continues in the same browser. Without the variable the wrapper stays headless and isolated.
++
++The MCP client passes only a small environment allowlist to stdio servers, so set the variables in the server's `env` block, not only in Compose. `${VAR}` references are resolved from the gateway environment, which keeps the password out of `config.json`. Extend the `browser` entry above:
++
++```json
++"browser": {
++  "command": "nanobot-browser-mcp",
++  "args": [],
++  "env": {
++    "NANOBOT_BROWSER_TAKEOVER": "1",
++    "NANOBOT_BROWSER_VNC_PASSWORD": "${NANOBOT_BROWSER_VNC_PASSWORD}"
++  },
++  "toolTimeout": 120
++}
++```
++
++In `docker-compose.yml`, add the password to `environment` and the view port to `ports` of `nanobot-gateway`, keeping the port bound to loopback:
++
++```yaml
++services:
++  nanobot-gateway:
++    environment:
++      NANOBOT_BROWSER_VNC_PASSWORD: ${NANOBOT_BROWSER_VNC_PASSWORD:-}
++    ports:
++      - 127.0.0.1:6080:6080
++```
++
++Export `NANOBOT_BROWSER_VNC_PASSWORD` (at least 8 characters) on the host, then run `docker compose up -d` to recreate the gateway. `NANOBOT_BROWSER_VIEW_PORT` in the same `env` block moves the view off `6080`; publish that port instead.
++
++- **Open the live view:** Reach the host over an SSH tunnel (`ssh -L 6080:127.0.0.1:6080 user@HOST`), Tailscale, or a reverse proxy with TLS, then open `http://127.0.0.1:6080/vnc.html`, click **Connect** and enter the password. Never expose the port publicly: VNC traffic is unencrypted and only the first 8 password characters are used, so anyone who reaches the port and knows the password controls the browser.
++- **Persistent profile:** Takeover mode drops `--isolated` and keeps the profile in `~/.nanobot/workspace/browser/profile`, so logins survive restarts and stay readable in the workspace. Treat that directory as a secret and delete it to sign out everywhere. Only one MCP client can use the profile at a time.
++- **Window:** No window manager is installed. Playwright sizes the window to a 1280x720 viewport plus Chromium's toolbar, which fits the 1366x900 virtual display; the window cannot be moved or maximized.
++- **Helpers and logs:** Xvfb, x11vnc and websockify start once and are reused after an MCP restart. Their logs are `/tmp/nanobot-browser-*.log`. A changed password takes effect after the container restarts.
++- **Image size:** The live-view stack adds roughly 300 MB on top of the browser group.
++
++**Teach the agent to hand over:** Playwright MCP has no "ask the human" tool, so add an instruction to your `AGENTS.md` or skill, for example:
++
++> When a page needs a CAPTCHA, login, 2FA code or payment confirmation, stop, send the user the live view link `http://127.0.0.1:6080/vnc.html` (or their tunnel/proxy URL) and ask them to finish the step, then wait for their reply before continuing.
++
++</details>
++
+ </details>
+ 
+ - **Remote access tip:** For a remote server, either restrict port `8765` with a firewall or connect over an SSH tunnel (`ssh -L 8765:127.0.0.1:8765 user@HOST`) and open `http://127.0.0.1:8765` locally.
+diff --git a/scripts/docker_system_tools.sh b/scripts/docker_system_tools.sh
+index 269e92ea8..01d0fb0be 100644
+--- a/scripts/docker_system_tools.sh
++++ b/scripts/docker_system_tools.sh
+@@ -69,15 +69,91 @@ for tool in $TOOLS; do
+             # Shared path, readable by the runtime user (uid 1000) that starts the MCP server.
+             PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright node "$playwright_cli" install --with-deps chromium
+             chmod -R a+rX /opt/ms-playwright
++            # Takeover mode: a virtual display plus a password-protected noVNC view
++            # lets a human finish CAPTCHAs and logins in the agent's browser.
++            apt_install xvfb x11vnc novnc python3-websockify
+             cat > /usr/local/bin/nanobot-browser-mcp <<'EOF'
+ #!/bin/sh
+-# Headless Chromium over MCP. Installed by NANOBOT_SYSTEM_TOOLS=browser.
++# Chromium over MCP. Installed by NANOBOT_SYSTEM_TOOLS=browser.
++# NANOBOT_BROWSER_TAKEOVER=1 runs headed on a virtual display with a live view.
+ set -eu
+ export PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+ output_dir="${HOME:-/home/nanobot}/.nanobot/workspace/browser"
+ mkdir -p "$output_dir"
+ # The container drops all capabilities, so Chromium cannot start its own sandbox.
+-exec playwright-mcp --headless --browser chromium --isolated --no-sandbox \
++if [ "${NANOBOT_BROWSER_TAKEOVER:-}" != "1" ]; then
++    exec playwright-mcp --headless --browser chromium --isolated --no-sandbox \
++        --output-dir "$output_dir" "$@"
++fi
++
++password="${NANOBOT_BROWSER_VNC_PASSWORD:-}"
++if [ "${#password}" -lt 8 ]; then
++    echo "nanobot-browser-mcp: NANOBOT_BROWSER_TAKEOVER=1 needs NANOBOT_BROWSER_VNC_PASSWORD (at least 8 characters)" >&2
++    exit 1
++fi
++view_port="${NANOBOT_BROWSER_VIEW_PORT:-6080}"
++case "$view_port" in
++    ''|*[!0-9]*)
++        echo "nanobot-browser-mcp: NANOBOT_BROWSER_VIEW_PORT must be a number, for example 6080" >&2
++        exit 1
++        ;;
++esac
++
++passfile=/tmp/nanobot-browser-vnc.pass
++(umask 077; x11vnc -storepasswd "$password" "$passfile") </dev/null >/dev/null 2>&1
++
++# stdout is the MCP stdio channel: helpers read nothing and log to /tmp only.
++# A live pid is not enough: pids are reused after a container restart, so the
++# command line must still match.
++running() {
++    [ -f "$1" ] || return 1
++    pid=$(cat "$1" 2>/dev/null) || return 1
++    kill -0 "$pid" 2>/dev/null || return 1
++    grep -qa "$2" "/proc/$pid/cmdline" 2>/dev/null
++}
++
++# start_helper <pidfile> <logfile> <command...> keeps a helper from a previous run.
++start_helper() {
++    pidfile=$1
++    logfile=$2
++    shift 2
++    if running "$pidfile" "$1"; then
++        return 0
++    fi
++    "$@" </dev/null >"$logfile" 2>&1 &
++    echo $! >"$pidfile"
++}
++
++# Xvfb records its own pid in /tmp/.X99-lock; a dead display leaves both behind.
++if ! running /tmp/.X99-lock Xvfb; then
++    rm -f /tmp/.X99-lock /tmp/.X11-unix/X99
++    Xvfb :99 -screen 0 1366x900x24 -nolisten tcp \
++        </dev/null >/tmp/nanobot-browser-xvfb.log 2>&1 &
++fi
++tries=0
++while [ ! -S /tmp/.X11-unix/X99 ]; do
++    tries=$((tries + 1))
++    if [ "$tries" -gt 20 ]; then
++        echo "nanobot-browser-mcp: Xvfb did not open display :99, see /tmp/nanobot-browser-xvfb.log" >&2
++        exit 1
++    fi
++    sleep 1
++done
++
++start_helper /tmp/nanobot-browser-x11vnc.pid /tmp/nanobot-browser-x11vnc.log \
++    x11vnc -display :99 -localhost -rfbport 5900 -rfbauth "$passfile" -forever -shared
++start_helper /tmp/nanobot-browser-websockify.pid /tmp/nanobot-browser-websockify.log \
++    websockify --web /usr/share/novnc "0.0.0.0:$view_port" localhost:5900
++
++# Without --isolated the profile keeps logins across restarts, and only one MCP
++# client can use it at a time.
++profile_dir="$output_dir/profile"
++mkdir -p "$profile_dir"
++export DISPLAY=:99
++# Playwright sizes the headed window to the viewport plus Chromium's toolbar and
++# infobar, so 1280x720 fits the 1366x900 display without a window manager.
++exec playwright-mcp --browser chromium --no-sandbox \
++    --user-data-dir "$profile_dir" --viewport-size 1280x720 \
+     --output-dir "$output_dir" "$@"
+ EOF
+             chmod +x /usr/local/bin/nanobot-browser-mcp

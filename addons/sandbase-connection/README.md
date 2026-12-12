@@ -17,7 +17,6 @@ SandBase as a provider in nanobot — through a **custom OpenAI-compatible conne
 
 <!-- Screenshots will be added. -->
 
-![SandBase provider in settings](screenshots/1.png)
 
 ## Install
 

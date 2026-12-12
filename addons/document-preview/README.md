@@ -17,8 +17,6 @@ Full-size PDF and Office document preview in the WebUI. Instead of downloading a
 
 <!-- Screenshots will be added. -->
 
-![Full-size PDF preview](screenshots/1.png)
-![Office document preview](screenshots/2.png)
 
 ## Install
 

@@ -17,8 +17,6 @@ Show any web app inside the WebUI — the browser live view, an n8n editor, a da
 
 <!-- Screenshots will be added. -->
 
-![External apps configured in settings](screenshots/1.png)
-![A dashboard embedded in the WebUI](screenshots/2.png)
 
 ## Install
 
