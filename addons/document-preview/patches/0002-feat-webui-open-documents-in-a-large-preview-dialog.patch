@@ -1,0 +1,775 @@
+From b29d60e0934d719d4b74485851a69d6a49332513 Mon Sep 17 00:00:00 2001
+From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:11:58 +0200
+Subject: [PATCH 2/3] feat(webui): open documents in a large preview dialog
+
+PDF and converted Office documents open in a near full-screen dialog
+(full screen on mobile) that fits the page to the width, instead of the
+narrow side panel. Text, Markdown, code and images keep the side panel.
+---
+ .../src/components/DocumentPreviewDialog.tsx  | 170 ++++++++++++++++++
+ webui/src/components/FilePreviewPanel.tsx     |  49 +----
+ webui/src/components/FilePreviewPanelView.tsx | 101 +----------
+ webui/src/components/thread/ThreadShell.tsx   |  24 ++-
+ webui/src/hooks/useFilePreviewLoad.ts         |  71 ++++++++
+ .../src/tests/file-preview-document.test.tsx  |  63 +++++--
+ webui/src/tests/thread-shell.test.tsx         |  53 +++++-
+ 7 files changed, 375 insertions(+), 156 deletions(-)
+ create mode 100644 webui/src/components/DocumentPreviewDialog.tsx
+ create mode 100644 webui/src/hooks/useFilePreviewLoad.ts
+
+diff --git a/webui/src/components/DocumentPreviewDialog.tsx b/webui/src/components/DocumentPreviewDialog.tsx
+new file mode 100644
+index 000000000..97d6565ba
+--- /dev/null
++++ b/webui/src/components/DocumentPreviewDialog.tsx
+@@ -0,0 +1,170 @@
++import { useMemo, useState } from "react";
++import { useTranslation } from "react-i18next";
++import { AlertCircle, Download, ExternalLink, X } from "@/icons";
++
++import { FileReferenceIcon, fileKindForPath, splitFilePath } from "@/components/FileReferenceChip";
++import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
++import { useFilePreviewLoad } from "@/hooks/useFilePreviewLoad";
++import { useObjectUrl } from "@/hooks/useObjectUrl";
++import { fetchDocumentPreview } from "@/lib/api";
++import { documentPreviewKind } from "@/lib/media";
++import type { FilePreviewPayload } from "@/lib/types";
++
++interface DocumentPreviewDialogProps {
++  sessionKey: string;
++  path: string;
++  token: string;
++  loadPreview?: (path: string) => Promise<FilePreviewPayload>;
++  initialPreview?: FilePreviewPayload;
++  onClose: () => void;
++}
++
++/** Large modal viewer for PDF and converted Office documents. Text, Markdown, code,
++ * and images keep the side panel; only documents open here. Radix supplies the focus
++ * trap and Escape handling; focus restore is explicit because there is no DialogTrigger
++ * for Radix to return focus to. */
++export function DocumentPreviewDialog({
++  sessionKey,
++  path,
++  token,
++  loadPreview,
++  initialPreview,
++  onClose,
++}: DocumentPreviewDialogProps) {
++  const { t } = useTranslation();
++  // Capture the opener during the first render, before Radix's mount autofocus moves
++  // focus into the dialog; restore it on close because the modal default focuses a
++  // DialogTrigger that this programmatically opened dialog does not have.
++  const [opener] = useState<HTMLElement | null>(() =>
++    document.activeElement instanceof HTMLElement ? document.activeElement : null);
++  const state = useFilePreviewLoad({
++    sessionKey, path, token, loadPreview, initialPreview, fetchPreview: fetchDocumentPreview,
++  });
++  const payload = state.status === "ready" && state.payload.kind === "pdf" ? state.payload : null;
++  const blob = useMemo(() => payload ? pdfBlobFromDataUrl(payload.data_url) : null, [payload]);
++  const blobUrl = useObjectUrl(blob);
++  // Fit the page to the dialog width in the built-in viewer; keep its zoom/page controls.
++  const fitWidthUrl = blobUrl ? `${blobUrl}#view=FitH` : null;
++  const displayPath = state.status === "ready" ? state.payload.display_path : path;
++  const fileName = splitFilePath(displayPath).name || displayPath;
++  const loadingLabel = documentPreviewKind(path) === "office"
++    ? t("filePreview.document.converting", { defaultValue: "Converting document for preview" })
++    : t("filePreview.loading", { defaultValue: "Loading preview" });
++  const errorMessage = state.status === "error"
++    ? (state.routeMissing
++      ? t("filePreview.routeMissing", {
++          defaultValue: "File preview needs the latest gateway. Restart nanobot gateway and try again.",
++        })
++      : documentErrorMessage(state.code, t)
++        ?? state.message ?? t("filePreview.failed", { defaultValue: "Could not preview this file." }))
++    : null;
++  const downloadUrl = payload?.download_url ?? (state.status === "error" ? state.downloadUrl : null);
++  const actionClassName = "touch-target inline-flex h-8 items-center gap-1.5 rounded-control px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
++
++  return (
++    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
++      <DialogContent
++        showCloseButton={false}
++        aria-describedby={undefined}
++        onCloseAutoFocus={(event) => {
++          event.preventDefault();
++          if (opener?.isConnected) opener.focus({ preventScroll: true });
++        }}
++        className="flex h-[calc(100dvh-2rem)] w-[calc(100vw-2rem)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:h-[92dvh] sm:w-[min(96vw,1200px)] sm:max-w-[calc(100vw-2rem)]"
++      >
++        <div className="flex shrink-0 items-center gap-2 border-b border-foreground/[0.07] px-4 py-2.5 dark:border-white/[0.08]">
++          <FileReferenceIcon kind={fileKindForPath(displayPath)} className="size-4 shrink-0 text-muted-foreground" />
++          <DialogTitle className="min-w-0 flex-1 truncate text-sm font-semibold leading-5">{fileName}</DialogTitle>
++          <div className="flex shrink-0 items-center gap-1">
++            {fitWidthUrl ? (
++              <a href={fitWidthUrl} target="_blank" rel="noopener noreferrer" className={actionClassName}
++                aria-label={t("filePreview.document.openInNewTab", { defaultValue: "Open in new tab" })}>
++                <ExternalLink aria-hidden className="size-4" />
++                <span className="hidden sm:inline">{t("filePreview.document.openInNewTab", { defaultValue: "Open in new tab" })}</span>
++              </a>
++            ) : null}
++            {downloadUrl ? (
++              <a href={downloadUrl} download={fileName} className={actionClassName}
++                aria-label={t("message.downloadAttachment", { name: fileName })}>
++                <Download aria-hidden className="size-4" />
++                <span className="hidden sm:inline">{t("filePreview.document.download", { defaultValue: "Download document" })}</span>
++              </a>
++            ) : null}
++            <DialogClose
++              aria-label={t("common.close")}
++              className="touch-target inline-flex size-8 items-center justify-center rounded-control text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
++              <X aria-hidden className="size-4" />
++            </DialogClose>
++          </div>
++        </div>
++        <div className="min-h-0 flex-1">
++          {state.status === "loading" ? (
++            <div role="status" aria-label={loadingLabel} aria-busy="true" className="h-full">
++              <span className="sr-only">{loadingLabel}</span>
++              <div aria-hidden className="h-full animate-pulse bg-muted/30 motion-reduce:animate-none" />
++            </div>
++          ) : state.status === "error" ? (
++            <div className="flex h-full items-center justify-center px-8 text-center text-sm text-muted-foreground">
++              <div className="max-w-sm">
++                <AlertCircle className="mx-auto mb-3 h-5 w-5 text-muted-foreground/70" aria-hidden />
++                <p>{errorMessage}</p>
++                {state.downloadUrl ? (
++                  <a href={state.downloadUrl} download={fileName}
++                    className="mt-4 inline-flex items-center gap-1.5 rounded-control px-3 py-1.5 text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
++                    <Download aria-hidden className="size-4" />
++                    {t("filePreview.document.download", { defaultValue: "Download document" })}
++                  </a>
++                ) : null}
++              </div>
++            </div>
++          ) : fitWidthUrl ? (
++            <iframe src={fitWidthUrl} title={t("filePreview.document.viewerAria", { defaultValue: "Document preview" })}
++              className="h-full w-full border-0 bg-white" />
++          ) : blob ? (
++            <div aria-hidden className="h-full animate-pulse bg-muted/30 motion-reduce:animate-none" />
++          ) : (
++            <div className="flex h-full items-center justify-center px-8 text-center text-sm text-muted-foreground">
++              {t("filePreview.failed", { defaultValue: "Could not preview this file." })}
++            </div>
++          )}
++        </div>
++      </DialogContent>
++    </Dialog>
++  );
++}
++
++function documentErrorMessage(
++  code: string | undefined, t: ReturnType<typeof useTranslation>["t"],
++): string | null {
++  switch (code) {
++    case "office_converter_missing":
++      return t("filePreview.document.converterMissing", {
++        defaultValue: "Previewing this document needs LibreOffice on the server. Install it on the host, or build the Docker image with NANOBOT_SYSTEM_TOOLS=office.",
++      });
++    case "office_conversion_failed":
++      return t("filePreview.document.conversionFailed", {
++        defaultValue: "This document could not be converted for preview. Download it to open on your device.",
++      });
++    case "office_conversion_timeout":
++      return t("filePreview.document.conversionTimeout", {
++        defaultValue: "Document conversion timed out. Download it to open on your device.",
++      });
++    default:
++      return null;
++  }
++}
++
++function pdfBlobFromDataUrl(dataUrl: string): Blob | null {
++  if (!dataUrl.startsWith("data:")) return null;
++  const comma = dataUrl.indexOf(",");
++  if (comma < 0) return null;
++  const mime = /^data:([^;,]+)/.exec(dataUrl)?.[1] ?? "application/pdf";
++  try {
++    const binary = atob(dataUrl.slice(comma + 1));
++    const bytes = new Uint8Array(binary.length);
++    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
++    return new Blob([bytes], { type: mime });
++  } catch {
++    return null;
++  }
++}
+diff --git a/webui/src/components/FilePreviewPanel.tsx b/webui/src/components/FilePreviewPanel.tsx
+index a446a3377..373ec1573 100644
+--- a/webui/src/components/FilePreviewPanel.tsx
++++ b/webui/src/components/FilePreviewPanel.tsx
+@@ -1,6 +1,6 @@
+-import { useCallback, useEffect, useRef, useState } from "react";
+-import { FilePreviewPanelView, type FilePreviewPanelState } from "@/components/FilePreviewPanelView";
+-import { ApiError, fetchFilePreview } from "@/lib/api";
++import { useCallback, useEffect, useState } from "react";
++import { FilePreviewPanelView } from "@/components/FilePreviewPanelView";
++import { useFilePreviewLoad } from "@/hooks/useFilePreviewLoad";
+ import type { FilePreviewPayload } from "@/lib/types";
+ 
+ interface FilePreviewPanelProps {
+@@ -22,49 +22,16 @@ export function FilePreviewPanel({
+   onOpenFilePreview,
+   onResolvePath,
+ }: FilePreviewPanelProps) {
+-  const [state, setState] = useState<FilePreviewPanelState>(() => initialPreview
+-    ? { status: "ready", payload: initialPreview } : { status: "loading" });
++  const loaded = useFilePreviewLoad({ sessionKey, path, token, loadPreview, initialPreview, onResolvePath });
+   const [imageOpen, setImageOpen] = useState(false);
+-  // Cache aging must not restart an already open preview on unrelated rerenders.
+-  const initialPreviewRef = useRef(initialPreview);
+-  initialPreviewRef.current = initialPreview;
+-  // Credential renewal is not a new file selection. Read the current token only
+-  // when a session/path/loader change actually starts another request.
+-  const tokenRef = useRef(token);
+-  tokenRef.current = token;
+-  const onResolvePathRef = useRef(onResolvePath);
+-  onResolvePathRef.current = onResolvePath;
+-
++  const [imageFailed, setImageFailed] = useState(false);
+   useEffect(() => {
+-    let cancelled = false;
+     setImageOpen(false);
+-    const cached = initialPreviewRef.current;
+-    setState(previous => cached
+-      ? (previous.status === "ready" && previous.payload === cached ? previous : { status: "ready", payload: cached })
+-      : (previous.status === "loading" ? previous : { status: "loading" }));
+-    (loadPreview?.(path) ?? fetchFilePreview(tokenRef.current, sessionKey, path))
+-      .then((payload) => {
+-        if (cancelled) return;
+-        setState(previous => previous.status === "ready" && previous.payload === payload
+-          ? previous : { status: "ready", payload });
+-        onResolvePathRef.current?.(path, payload.path);
+-      })
+-      .catch((error: unknown) => {
+-        if (!cancelled) setState({ status: "error",
+-          ...(error instanceof ApiError ? {
+-            message: error.message,
+-            code: error.code,
+-            downloadUrl: error.downloadUrl ?? undefined,
+-            routeMissing: error.status === 404 && /API route not found/i.test(error.message),
+-          } : {}),
+-        });
+-      });
+-    return () => {
+-      cancelled = true;
+-    };
++    setImageFailed(false);
+   }, [path, sessionKey, loadPreview]);
+ 
+-  const reportImageError = useCallback(() => setState({ status: "error" }), []);
++  const reportImageError = useCallback(() => setImageFailed(true), []);
++  const state = imageFailed ? { status: "error" as const } : loaded;
+   return <FilePreviewPanelView key={`${sessionKey}:${path}`} path={path} state={state} imageOpen={imageOpen}
+     onOpenFilePreview={onOpenFilePreview}
+     onImageOpenChange={setImageOpen} onImageError={reportImageError} />;
+diff --git a/webui/src/components/FilePreviewPanelView.tsx b/webui/src/components/FilePreviewPanelView.tsx
+index edc6cd8f4..f1d917c6f 100644
+--- a/webui/src/components/FilePreviewPanelView.tsx
++++ b/webui/src/components/FilePreviewPanelView.tsx
+@@ -1,16 +1,14 @@
+-import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
++import { useContext, useLayoutEffect, useRef, useState } from "react";
+ import { createPortal } from "react-dom";
+ import { BlurMorph } from "@/components/ui/motion-primitives";
+ import { SidebarPanelActionsContext } from "@/components/ui/sidebar-panel";
+ import { useTranslation } from "react-i18next";
+-import { AlertCircle, Download, ExternalLink } from "@/icons";
++import { AlertCircle } from "@/icons";
+ 
+ import { CodeBlock } from "@/components/CodeBlock";
+ import { MarkdownText } from "@/components/MarkdownText";
+ import { ImageLightbox } from "@/components/ImageLightbox";
+ import { fileKindForPath, splitFilePath } from "@/components/FileReferenceChip";
+-import { useObjectUrl } from "@/hooks/useObjectUrl";
+-import { documentPreviewKind } from "@/lib/media";
+ import type { FilePreviewPayload } from "@/lib/types";
+ 
+ export type FilePreviewPanelState =
+@@ -34,7 +32,6 @@ export function FilePreviewPanelView({ path, state, imageOpen, onImageOpenChange
+     if (scrollRef.current) scrollRef.current.scrollTop = 0;
+   }, [mode]);
+   const previewKind = fileKindForPath(path);
+-  const docKind = documentPreviewKind(path);
+   const markdown = state.status === "ready" && state.payload.kind !== "image" && state.payload.kind !== "pdf"
+     && state.payload.language === "markdown";
+   const displayPath = state.status === "ready" ? state.payload.display_path : path;
+@@ -45,12 +42,9 @@ export function FilePreviewPanelView({ path, state, imageOpen, onImageOpenChange
+       ? t("filePreview.routeMissing", {
+           defaultValue: "File preview needs the latest gateway. Restart nanobot gateway and try again.",
+         })
+-      : documentErrorMessage(state.code, t)
+-        ?? state.message ?? t("filePreview.failed", { defaultValue: "Could not preview this file." }))
++      : state.message ?? t("filePreview.failed", { defaultValue: "Could not preview this file." }))
+     : null;
+-  const loadingLabel = docKind === "office"
+-    ? t("filePreview.document.converting", { defaultValue: "Converting document for preview" })
+-    : t("filePreview.loading", { defaultValue: "Loading preview" });
++  const loadingLabel = t("filePreview.loading", { defaultValue: "Loading preview" });
+ 
+   const modeLabel = t(mode === "preview" ? "filePreview.source" : "filePreview.preview");
+   const modeControl = <button type="button" onClick={() => setMode(value => value === "preview" ? "source" : "preview")}
+@@ -64,7 +58,7 @@ export function FilePreviewPanelView({ path, state, imageOpen, onImageOpenChange
+           {markdown && (actionsHost ? createPortal(modeControl, actionsHost) : <div className="flex shrink-0 justify-end px-4 py-2">{modeControl}</div>)}
+           <div ref={scrollRef} data-file-preview-scroll tabIndex={0}
+             className="min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60">
+-            <BlurMorph contentKey={contentKey} variant="block" className={docKind ? "h-full min-h-full" : "min-h-full"}>
++            <BlurMorph contentKey={contentKey} variant="block" className="min-h-full">
+             {state.status === "loading" ? (
+               <div role="status" aria-label={loadingLabel}
+                 className="h-full" aria-busy="true">
+@@ -100,17 +94,8 @@ export function FilePreviewPanelView({ path, state, imageOpen, onImageOpenChange
+                     aria-hidden
+                   />
+                   <p>{errorMessage}</p>
+-                  {state.downloadUrl ? (
+-                    <a href={state.downloadUrl} download={fileName}
+-                      className="mt-4 inline-flex items-center gap-1.5 rounded-control px-3 py-1.5 text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+-                      <Download aria-hidden className="size-4" />
+-                      {t("filePreview.document.download", { defaultValue: "Download document" })}
+-                    </a>
+-                  ) : null}
+                 </div>
+               </div>
+-            ) : state.payload.kind === "pdf" ? (
+-              <PdfDocumentViewer payload={state.payload} fileName={fileName} />
+             ) : state.payload.kind === "image" ? (
+               <div className="flex min-h-full items-center justify-center p-4">
+                 <button type="button" aria-label={`${t("lightbox.open")}: ${fileName}`} onClick={() => onImageOpenChange(true)}
+@@ -125,7 +110,7 @@ export function FilePreviewPanelView({ path, state, imageOpen, onImageOpenChange
+                 <ImageLightbox images={[{ url: state.payload.data_url, name: fileName }]} index={imageOpen ? 0 : null}
+                   onIndexChange={() => {}} onOpenChange={onImageOpenChange} />
+               </div>
+-            ) : (
++            ) : state.payload.kind === "pdf" ? null : (
+               <div className="min-h-full">
+                 {state.payload.truncated ? (
+                   <p className="px-5 pt-3 text-xs text-muted-foreground sm:px-6">
+@@ -157,77 +142,3 @@ export function FilePreviewPanelView({ path, state, imageOpen, onImageOpenChange
+   );
+ }
+ 
+-type PdfPreviewPayload = Extract<FilePreviewPayload, { kind: "pdf" }>;
+-
+-function documentErrorMessage(
+-  code: string | undefined, t: ReturnType<typeof useTranslation>["t"],
+-): string | null {
+-  switch (code) {
+-    case "office_converter_missing":
+-      return t("filePreview.document.converterMissing", {
+-        defaultValue: "Previewing this document needs LibreOffice on the server. Install it on the host, or build the Docker image with NANOBOT_SYSTEM_TOOLS=office.",
+-      });
+-    case "office_conversion_failed":
+-      return t("filePreview.document.conversionFailed", {
+-        defaultValue: "This document could not be converted for preview. Download it to open on your device.",
+-      });
+-    case "office_conversion_timeout":
+-      return t("filePreview.document.conversionTimeout", {
+-        defaultValue: "Document conversion timed out. Download it to open on your device.",
+-      });
+-    default:
+-      return null;
+-  }
+-}
+-
+-function pdfBlobFromDataUrl(dataUrl: string): Blob | null {
+-  if (!dataUrl.startsWith("data:")) return null;
+-  const comma = dataUrl.indexOf(",");
+-  if (comma < 0) return null;
+-  const mime = /^data:([^;,]+)/.exec(dataUrl)?.[1] ?? "application/pdf";
+-  try {
+-    const binary = atob(dataUrl.slice(comma + 1));
+-    const bytes = new Uint8Array(binary.length);
+-    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+-    return new Blob([bytes], { type: mime });
+-  } catch {
+-    return null;
+-  }
+-}
+-
+-/** Inline PDF viewer over a blob URL; keeps download and open-in-new-tab actions. */
+-function PdfDocumentViewer({ payload, fileName }: { payload: PdfPreviewPayload; fileName: string }) {
+-  const { t } = useTranslation();
+-  const blob = useMemo(() => pdfBlobFromDataUrl(payload.data_url), [payload.data_url]);
+-  const blobUrl = useObjectUrl(blob);
+-  const actionClassName = "touch-target inline-flex h-8 items-center gap-1.5 rounded-control px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+-  return (
+-    <div className="flex h-full min-h-0 flex-col" data-testid="file-preview-pdf">
+-      <div className="flex shrink-0 items-center justify-end gap-1 px-2 py-1.5">
+-        {payload.download_url ? (
+-          <a href={payload.download_url} download={fileName} className={actionClassName}
+-            aria-label={t("message.downloadAttachment", { name: fileName })}>
+-            <Download aria-hidden className="size-4" />
+-            {t("filePreview.document.download", { defaultValue: "Download document" })}
+-          </a>
+-        ) : null}
+-        {blobUrl ? (
+-          <a href={blobUrl} target="_blank" rel="noopener noreferrer" className={actionClassName}>
+-            <ExternalLink aria-hidden className="size-4" />
+-            {t("filePreview.document.openInNewTab", { defaultValue: "Open in new tab" })}
+-          </a>
+-        ) : null}
+-      </div>
+-      {blobUrl ? (
+-        <iframe src={blobUrl} title={t("filePreview.document.viewerAria", { defaultValue: "Document preview" })}
+-          className="min-h-0 w-full flex-1 border-0 bg-white" />
+-      ) : blob ? (
+-        <div aria-hidden className="flex-1 animate-pulse bg-muted/30 motion-reduce:animate-none" />
+-      ) : (
+-        <div className="flex flex-1 items-center justify-center px-8 text-center text-sm text-muted-foreground">
+-          {t("filePreview.failed", { defaultValue: "Could not preview this file." })}
+-        </div>
+-      )}
+-    </div>
+-  );
+-}
+diff --git a/webui/src/components/thread/ThreadShell.tsx b/webui/src/components/thread/ThreadShell.tsx
+index 2b467d6b6..e8f6d7fb7 100644
+--- a/webui/src/components/thread/ThreadShell.tsx
++++ b/webui/src/components/thread/ThreadShell.tsx
+@@ -8,6 +8,7 @@ import { composerUsageSnapshots, type ComposerUsageSnapshot } from "@/lib/model-
+ 
+ import { FilePreviewAvailabilityProvider } from "@/components/FilePreviewAvailabilityContext";
+ import { LinkPreviewProvider } from "@/components/LinkPreview";
++import { DocumentPreviewDialog } from "@/components/DocumentPreviewDialog";
+ import { FilePreviewPanel } from "@/components/FilePreviewPanel";
+ import { PreviewPane } from "@/components/PreviewPane";
+ import { FileActionsProvider } from "@/components/FileActions";
+@@ -67,7 +68,7 @@ import {
+   listSlashCommands,
+   type SearchMessageTarget,
+ } from "@/lib/api";
+-import { isDocumentPreviewPath } from "@/lib/media";
++import { documentPreviewKind, isDocumentPreviewPath } from "@/lib/media";
+ import {
+   CLI_APPS_CHANGED_EVENT,
+   installedCliAppsFromPayload,
+@@ -518,6 +519,9 @@ function ThreadShellContent({
+   const activePreview = contextSidebarOpen ? undefined : visiblePreview.tabs.find((tab) => tab.id === visiblePreview.activeId);
+   const previewOpen = Boolean(activePreview);
+   const sidebarOpen = previewOpen || contextSidebarOpen;
++  const [documentPreviewPath, setDocumentPreviewPath] = useState<string | null>(null);
++  // A document dialog belongs to one session; drop it when the active session changes.
++  useEffect(() => { setDocumentPreviewPath(null); }, [previewSessionKey]);
+   const [localComposerHost, setLocalComposerHost] = useState<HTMLDivElement | null>(null);
+   const [composerMount] = useState(() => document.createElement("div"));
+   const inlineComposer = composerPortalTarget === undefined || (!multiplePanes && sidebarOpen && composerActive);
+@@ -1334,10 +1338,15 @@ function ThreadShellContent({
+   }, [cancelPreviewResize]);
+ 
+   const handleOpenFilePreview = useCallback((path: string) => {
++    // PDF and Office documents open in a large modal; other files keep the side panel.
++    if (documentPreviewKind(path)) {
++      if (previewSessionKey) setDocumentPreviewPath(path);
++      return;
++    }
+     setContextSidebarOpen(false);
+     cancelPreviewClose();
+     openFile(path);
+-  }, [cancelPreviewClose, openFile]);
++  }, [cancelPreviewClose, openFile, previewSessionKey]);
+ 
+   const handleContextSidebarOpenChange = useCallback((open: boolean) => {
+     if (open) {
+@@ -1792,6 +1801,17 @@ function ThreadShellContent({
+         </FileActionsProvider>
+         </ToastProvider>
+       ) : null}
++      {documentPreviewPath && previewSessionKey ? (
++        <DocumentPreviewDialog
++          key={`${previewSessionKey}:${documentPreviewPath}`}
++          sessionKey={previewSessionKey}
++          path={documentPreviewPath}
++          token={token}
++          loadPreview={filePreviews.load}
++          initialPreview={filePreviews.peek(documentPreviewPath)}
++          onClose={() => setDocumentPreviewPath(null)}
++        />
++      ) : null}
+     </section>
+     </SubagentTasksProvider>
+   );
+diff --git a/webui/src/hooks/useFilePreviewLoad.ts b/webui/src/hooks/useFilePreviewLoad.ts
+new file mode 100644
+index 000000000..6f096b6fe
+--- /dev/null
++++ b/webui/src/hooks/useFilePreviewLoad.ts
+@@ -0,0 +1,71 @@
++import { useEffect, useRef, useState } from "react";
++
++import type { FilePreviewPanelState } from "@/components/FilePreviewPanelView";
++import { ApiError, fetchFilePreview } from "@/lib/api";
++import type { FilePreviewPayload } from "@/lib/types";
++
++interface FilePreviewLoadOptions {
++  sessionKey: string;
++  path: string;
++  token: string;
++  loadPreview?: (path: string) => Promise<FilePreviewPayload>;
++  initialPreview?: FilePreviewPayload;
++  onResolvePath?: (path: string, canonicalPath: string) => void;
++  fetchPreview?: (token: string, sessionKey: string, path: string) => Promise<FilePreviewPayload>;
++}
++
++/** Loads one file preview, keeping the cached paint and credential-renewal semantics
++ * shared by the side panel and the document dialog. */
++export function useFilePreviewLoad({
++  sessionKey,
++  path,
++  token,
++  loadPreview,
++  initialPreview,
++  onResolvePath,
++  fetchPreview = fetchFilePreview,
++}: FilePreviewLoadOptions): FilePreviewPanelState {
++  const [state, setState] = useState<FilePreviewPanelState>(() => initialPreview
++    ? { status: "ready", payload: initialPreview } : { status: "loading" });
++  // Cache aging must not restart an already open preview on unrelated rerenders.
++  const initialPreviewRef = useRef(initialPreview);
++  initialPreviewRef.current = initialPreview;
++  // Credential renewal is not a new file selection. Read the current token only
++  // when a session/path/loader change actually starts another request.
++  const tokenRef = useRef(token);
++  tokenRef.current = token;
++  const onResolvePathRef = useRef(onResolvePath);
++  onResolvePathRef.current = onResolvePath;
++  const fetchPreviewRef = useRef(fetchPreview);
++  fetchPreviewRef.current = fetchPreview;
++
++  useEffect(() => {
++    let cancelled = false;
++    const cached = initialPreviewRef.current;
++    setState(previous => cached
++      ? (previous.status === "ready" && previous.payload === cached ? previous : { status: "ready", payload: cached })
++      : (previous.status === "loading" ? previous : { status: "loading" }));
++    (loadPreview?.(path) ?? fetchPreviewRef.current(tokenRef.current, sessionKey, path))
++      .then((payload) => {
++        if (cancelled) return;
++        setState(previous => previous.status === "ready" && previous.payload === payload
++          ? previous : { status: "ready", payload });
++        onResolvePathRef.current?.(path, payload.path);
++      })
++      .catch((error: unknown) => {
++        if (!cancelled) setState({ status: "error",
++          ...(error instanceof ApiError ? {
++            message: error.message,
++            code: error.code,
++            downloadUrl: error.downloadUrl ?? undefined,
++            routeMissing: error.status === 404 && /API route not found/i.test(error.message),
++          } : {}),
++        });
++      });
++    return () => {
++      cancelled = true;
++    };
++  }, [path, sessionKey, loadPreview]);
++
++  return state;
++}
+diff --git a/webui/src/tests/file-preview-document.test.tsx b/webui/src/tests/file-preview-document.test.tsx
+index 59061cda1..7f32741dd 100644
+--- a/webui/src/tests/file-preview-document.test.tsx
++++ b/webui/src/tests/file-preview-document.test.tsx
+@@ -1,8 +1,9 @@
+-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
++import { useState } from "react";
++import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+ 
+ import { AttachmentTile } from "@/components/AttachmentTile";
+-import { FilePreviewPanel } from "@/components/FilePreviewPanel";
++import { DocumentPreviewDialog } from "@/components/DocumentPreviewDialog";
+ import { preloadMarkdownText } from "@/components/MarkdownText";
+ import { setAppLanguage } from "@/i18n";
+ import { ApiError } from "@/lib/api";
+@@ -28,7 +29,11 @@ function pdfPayload(overrides: Partial<Extract<FilePreviewPayload, { kind: "pdf"
+   };
+ }
+ 
+-describe("document preview", () => {
++function dialogView(path: string, loadPreview: (path: string) => Promise<FilePreviewPayload>, onClose: () => void = vi.fn()) {
++  return <DocumentPreviewDialog sessionKey="websocket:a" path={path} token="test" loadPreview={loadPreview} onClose={onClose} />;
++}
++
++describe("document preview dialog", () => {
+   beforeAll(preloadMarkdownText);
+ 
+   beforeEach(async () => {
+@@ -39,55 +44,57 @@ describe("document preview", () => {
+   });
+   afterEach(cleanup);
+ 
+-  it("opens PDF inline with download and open-in-new-tab actions", async () => {
++  it("opens PDF in a fit-width dialog with download and open-in-new-tab actions", async () => {
+     const loadPreview = vi.fn().mockResolvedValue(pdfPayload());
+-    render(<FilePreviewPanel sessionKey="websocket:a" path="report.pdf" token="test" loadPreview={loadPreview} />);
++    render(dialogView("report.pdf", loadPreview));
+ 
++    const dialog = await screen.findByRole("dialog", { name: "report.pdf" });
+     const frame = await screen.findByTitle("Document preview");
+     expect(frame.tagName).toBe("IFRAME");
+-    expect(frame).toHaveAttribute("src", "blob:pdf-test");
++    expect(frame).toHaveAttribute("src", "blob:pdf-test#view=FitH");
+     expect(URL.createObjectURL).toHaveBeenCalled();
+ 
+     const download = screen.getByRole("link", { name: "Download report.pdf" });
+     expect(download).toHaveAttribute("href", "/api/media/sig/report");
+     expect(download).toHaveAttribute("download", "report.pdf");
+     const openTab = screen.getByRole("link", { name: "Open in new tab" });
+-    expect(openTab).toHaveAttribute("href", "blob:pdf-test");
++    expect(openTab).toHaveAttribute("href", "blob:pdf-test#view=FitH");
+     expect(openTab).toHaveAttribute("target", "_blank");
++    expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
+     expect(screen.queryByTestId("mock-code-block")).not.toBeInTheDocument();
++    expect(dialog).toBeInTheDocument();
+   });
+ 
+-  it("shows a converting state for Office documents, then the viewer", async () => {
++  it("shows a converting state for Office documents inside the dialog, then the viewer", async () => {
+     let resolve!: (payload: FilePreviewPayload) => void;
+     const loadPreview = vi.fn(() => new Promise<FilePreviewPayload>((r) => { resolve = r; }));
+-    render(<FilePreviewPanel sessionKey="websocket:a" path="report.docx" token="test" loadPreview={loadPreview} />);
++    render(dialogView("report.docx", loadPreview));
+ 
+     expect(await screen.findByRole("status")).toHaveAccessibleName("Converting document for preview");
+     expect(screen.queryByTitle("Document preview")).not.toBeInTheDocument();
+ 
+     await act(async () => resolve(pdfPayload({ path: "/workspace/report.docx", display_path: "report.docx" })));
+-    expect(await screen.findByTitle("Document preview")).toHaveAttribute("src", "blob:pdf-test");
++    expect(await screen.findByTitle("Document preview")).toHaveAttribute("src", "blob:pdf-test#view=FitH");
+   });
+ 
+-  it("shows the converter-missing message with a download action", async () => {
++  it("shows the converter-missing message with a download action inside the dialog", async () => {
+     const loadPreview = vi.fn().mockRejectedValue(
+       new ApiError(501, "LibreOffice is required to preview this document", "office_converter_missing", "/api/media/sig/report"),
+     );
+-    render(<FilePreviewPanel sessionKey="websocket:a" path="report.docx" token="test" loadPreview={loadPreview} />);
++    render(dialogView("report.docx", loadPreview));
+ 
+     expect(await screen.findByText(
+       "Previewing this document needs LibreOffice on the server. Install it on the host, or build the Docker image with NANOBOT_SYSTEM_TOOLS=office.",
+     )).toBeInTheDocument();
+-    const download = screen.getByRole("link", { name: "Download document" });
+-    expect(download).toHaveAttribute("href", "/api/media/sig/report");
++    expect(screen.getByRole("link", { name: "Download document" })).toHaveAttribute("href", "/api/media/sig/report");
+     expect(screen.queryByTitle("Document preview")).not.toBeInTheDocument();
+   });
+ 
+-  it("shows conversion failure and timeout messages with download", async () => {
++  it("shows conversion failure and timeout messages with download inside the dialog", async () => {
+     const failed = vi.fn().mockRejectedValue(
+       new ApiError(422, "document conversion failed", "office_conversion_failed", "/api/media/sig/report"),
+     );
+-    const view = render(<FilePreviewPanel sessionKey="websocket:a" path="report.docx" token="test" loadPreview={failed} />);
++    const view = render(dialogView("report.docx", failed));
+     expect(await screen.findByText(
+       "This document could not be converted for preview. Download it to open on your device.",
+     )).toBeInTheDocument();
+@@ -96,12 +103,34 @@ describe("document preview", () => {
+     const timedOut = vi.fn().mockRejectedValue(
+       new ApiError(504, "document conversion timed out", "office_conversion_timeout", "/api/media/sig/report"),
+     );
+-    view.rerender(<FilePreviewPanel sessionKey="websocket:a" path="report.docx" token="test" loadPreview={timedOut} />);
++    view.rerender(dialogView("report.docx", timedOut));
+     expect(await screen.findByText(
+       "Document conversion timed out. Download it to open on your device.",
+     )).toBeInTheDocument();
+   });
+ 
++  it("traps focus, closes on Escape, and restores focus to the opener", async () => {
++    const loadPreview = vi.fn().mockResolvedValue(pdfPayload());
++    function Harness() {
++      const [open, setOpen] = useState(false);
++      return <>
++        <button type="button" onClick={() => setOpen(true)}>Open report</button>
++        {open ? dialogView("report.pdf", loadPreview, () => setOpen(false)) : null}
++      </>;
++    }
++    render(<Harness />);
++    const trigger = screen.getByRole("button", { name: "Open report" });
++    trigger.focus();
++    fireEvent.click(trigger);
++    const dialog = await screen.findByRole("dialog");
++    await screen.findByTitle("Document preview");
++    expect(dialog).toContainElement(document.activeElement as HTMLElement);
++
++    fireEvent.keyDown(dialog, { key: "Escape" });
++    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
++    await waitFor(() => expect(trigger).toHaveFocus());
++  });
++
+   it("opens a document attachment through the preview callback", async () => {
+     const onOpenFilePreview = vi.fn();
+     render(
+diff --git a/webui/src/tests/thread-shell.test.tsx b/webui/src/tests/thread-shell.test.tsx
+index aff46bc97..b12d34707 100644
+--- a/webui/src/tests/thread-shell.test.tsx
++++ b/webui/src/tests/thread-shell.test.tsx
+@@ -700,7 +700,7 @@ describe("ThreadShell", () => {
+         expect(notice.closest('[data-toast-viewport="thread"]')).not.toBeNull();
+         expect(editor).not.toHaveAttribute("aria-invalid", "true");
+         expect(editor).toHaveValue(text);
+-        expect(screen.getByRole("button", { name: "notes.pdf" })).toBeVisible();
++        expect(screen.getByRole("button", { name: "Preview notes.pdf" })).toBeVisible();
+       }
+       await resetThreadSubtest();
+     }
+@@ -1781,6 +1781,57 @@ describe("ThreadShell", () => {
+     }
+   });
+ 
++  it("opens PDF and Office documents in a fit-width dialog while text files keep the side panel", async () => {
++    await preloadMarkdownText();
++    const client = makeClient();
++    const chatId = "doc-preview";
++    const pdfPayload = {
++      kind: "pdf", path: "/workspace/reports/report.pdf", display_path: "reports/report.pdf",
++      project_path: "/workspace", size: 16, mime_type: "application/pdf",
++      data_url: `data:application/pdf;base64,${btoa("%PDF-1.4 inline")}`, download_url: "/api/media/sig/report",
++    };
++    const textPayload = {
++      path: "/workspace/reports/notes.md", display_path: "reports/notes.md", project_path: "/workspace",
++      size: 7, language: "markdown", content: "# Notes", truncated: false,
++    };
++    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:pdf-test") });
++    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
++    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
++      const url = String(input);
++      if (url.includes(`websocket%3A${chatId}/webui-thread`)) {
++        return Promise.resolve(httpJson(transcriptFromSimpleMessages([
++          { role: "assistant", content: "Files: `reports/report.pdf`, `reports/report.docx`, and `reports/notes.md`" },
++        ])));
++      }
++      if (url.includes("/document-preview?")) {
++        const name = url.includes("report.docx") ? "report.docx" : "report.pdf";
++        return Promise.resolve(httpJson({ ...pdfPayload, path: `/workspace/reports/${name}`, display_path: `reports/${name}` }));
++      }
++      if (url.includes("probe=1")) return Promise.resolve(httpJson({ available: true }));
++      if (url.includes("/file-preview?")) return Promise.resolve(httpJson(textPayload));
++      return Promise.resolve({ ok: false, status: 404, json: async () => ({}) });
++    }));
++    render(wrap(client, <ThreadShell session={session(chatId)} title="Document preview" onToggleSidebar={() => {}} />));
++
++    fireEvent.click(await screen.findByRole("button", { name: "reports/report.pdf" }));
++    const dialog = await screen.findByRole("dialog");
++    expect(await within(dialog).findByTitle("Document preview")).toHaveAttribute("src", "blob:pdf-test#view=FitH");
++    expect(screen.queryByTestId("preview-pane")).not.toBeInTheDocument();
++    expect(within(dialog).getByRole("link", { name: "Download report.pdf" })).toHaveAttribute("href", "/api/media/sig/report");
++
++    fireEvent.keyDown(dialog, { key: "Escape" });
++    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
++
++    fireEvent.click(screen.getByRole("button", { name: "reports/notes.md" }));
++    expect(await screen.findByTestId("preview-pane")).toBeInTheDocument();
++    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
++
++    fireEvent.click(screen.getByRole("button", { name: "reports/report.docx" }));
++    const officeDialog = await screen.findByRole("dialog", { name: "report.docx" });
++    expect(await within(officeDialog).findByTitle("Document preview")).toHaveAttribute("src", "blob:pdf-test#view=FitH");
++    await resetThreadSubtest();
++  });
++
+   it("hides assistant-only actions until turn_end, keeps title static, and waits for parent settings with failure retry", async () => {
+     // Hides actions for a complete assistant-only message until turn_end.
+     {

@@ -1,0 +1,1995 @@
+From 7ac3f92d0149293671b18064f529c2d65f89f156 Mon Sep 17 00:00:00 2001
+From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 20:23:43 +0200
+Subject: [PATCH 1/3] feat(webui): preview PDF and Office documents in the
+ browser
+
+PDFs open in the browser's built-in viewer inside the preview panel.
+Office documents (DOCX, XLSX, PPTX, ODF and legacy formats) are
+converted to PDF with LibreOffice when soffice is on PATH, with a
+timeout, a private profile, one conversion at a time and a bounded
+cache. Without LibreOffice the panel explains why and keeps the
+download action.
+---
+ docs/webui.md                                 |   4 +
+ nanobot/webui/document_preview.py             | 256 ++++++++++++++++++
+ nanobot/webui/file_preview.py                 |  24 +-
+ nanobot/webui/inbound_commands.py             |  46 +++-
+ nanobot/webui/media_api.py                    |  86 ++++--
+ nanobot/webui/media_gateway.py                |  14 +
+ nanobot/webui/ws_http.py                      |  34 +++
+ tests/webui/test_document_preview.py          | 235 ++++++++++++++++
+ tests/webui/test_file_preview.py              |  12 +-
+ webui/src/components/AttachmentCard.tsx       |  64 +++--
+ webui/src/components/AttachmentTile.tsx       |  11 +-
+ webui/src/components/FilePreviewPanel.tsx     |   2 +
+ webui/src/components/FilePreviewPanelView.tsx | 107 +++++++-
+ webui/src/components/FileReferenceChip.tsx    |   9 +-
+ webui/src/components/MessageBubble.tsx        |   9 +-
+ webui/src/components/thread/ThreadShell.tsx   |  21 +-
+ webui/src/i18n/locales/en/common.json         |  12 +-
+ webui/src/i18n/locales/es/common.json         |  12 +-
+ webui/src/i18n/locales/fr/common.json         |  12 +-
+ webui/src/i18n/locales/he/common.json         |  12 +-
+ webui/src/i18n/locales/id/common.json         |  12 +-
+ webui/src/i18n/locales/ja/common.json         |  12 +-
+ webui/src/i18n/locales/ko/common.json         |  12 +-
+ webui/src/i18n/locales/pt-BR/common.json      |  12 +-
+ webui/src/i18n/locales/ru/common.json         |  12 +-
+ webui/src/i18n/locales/vi/common.json         |  12 +-
+ webui/src/i18n/locales/zh-CN/common.json      |  12 +-
+ webui/src/i18n/locales/zh-TW/common.json      |  12 +-
+ webui/src/lib/api.ts                          |  32 ++-
+ webui/src/lib/file-preview-resource.ts        |   2 +-
+ webui/src/lib/media.ts                        |  35 +++
+ webui/src/lib/nanobot-client.ts               |  10 +-
+ webui/src/lib/types.ts                        |   3 +-
+ .../src/tests/file-preview-document.test.tsx  | 131 +++++++++
+ 34 files changed, 1197 insertions(+), 94 deletions(-)
+ create mode 100644 nanobot/webui/document_preview.py
+ create mode 100644 tests/webui/test_document_preview.py
+ create mode 100644 webui/src/tests/file-preview-document.test.tsx
+
+diff --git a/docs/webui.md b/docs/webui.md
+index 8116d418b..4c7732d0b 100644
+--- a/docs/webui.md
++++ b/docs/webui.md
+@@ -158,6 +158,10 @@ In a streaming reply, a Mermaid block shows source until its closing fence arriv
+ 
+ File edits show the path and changed line counts. Change **Settings → Appearance → Edit preview** between **Summary**, inline **Diff**, and **Collapsed diff**. Click any filename to open a read-only preview tab (text previews up to 384 KiB; PNG/JPEG/GIF/WebP images up to 8 MiB; Markdown renders with a **Source** toggle; Mermaid diagrams render automatically). Right-click a file reference or tab to copy its path.
+ 
++PDF and Office documents open in the same preview tab instead of only offering a download. Click a document filename or a delivered attachment (`.pdf`, `.doc`, `.docx`, `.odt`, `.rtf`, `.xls`, `.xlsx`, `.ods`, `.ppt`, `.pptx`, `.odp`) to read it inline; CSV stays a text preview. PDFs render in the browser's built-in viewer, and Office documents are converted to PDF on the gateway. Both respect the workspace path policy and an 8 MiB preview limit, and keep a **Download** action beside the viewer. On narrow screens the viewer fills the pane. iOS Safari renders only the first PDF page inside the embedded viewer; use **Open in new tab** or **Download** to read the whole file.
++
++Office conversion needs LibreOffice on the gateway host: install it so `soffice` or `libreoffice` is on `PATH`. For Docker, build the image with `NANOBOT_SYSTEM_TOOLS=office` (once available). When LibreOffice is missing or a conversion fails or times out, the preview shows a short message and the download action instead of the document.
++
+ ### Model failures
+ 
+ If a model call fails after automatic retries stop, any partial reply is preserved and the WebUI shows why it failed. Click **Continue** to resume from the saved conversation, or open model settings to fix credentials or switch models. Review completed tool calls before continuing, as the model may re-run tools if needed.
+diff --git a/nanobot/webui/document_preview.py b/nanobot/webui/document_preview.py
+new file mode 100644
+index 000000000..222dee858
+--- /dev/null
++++ b/nanobot/webui/document_preview.py
+@@ -0,0 +1,256 @@
++"""PDF and Office document previews for the WebUI.
++
++PDF files pass through unchanged; Office documents are converted to PDF with a
++headless LibreOffice subprocess. Both stay inside the guarded preview path policy
++and the bounded binary preview budget, and only re-encoded PDF bytes leave the
++gateway. Conversion never blocks the event loop and is serialized per process.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import base64
++import hashlib
++import os
++import shutil
++import tempfile
++from collections.abc import Callable
++from pathlib import Path
++from typing import Any
++
++from nanobot.config.paths import get_runtime_subdir
++from nanobot.security.workspace_access import WorkspaceScope
++from nanobot.webui.file_preview import (
++    MAX_DOCUMENT_PREVIEW_BYTES,
++    WebUIFilePreviewError,
++    _display_path,
++    is_document_preview_path,
++    resolve_file_path,
++)
++
++OFFICE_CONVERT_TIMEOUT_SECONDS = 60.0
++DOCUMENT_CACHE_MAX_BYTES = 200 * 1024 * 1024
++_MEDIA_REFERENCE_PREFIX = "/api/media/"
++
++# One conversion at a time per process: LibreOffice profiles are not reentrant.
++_CONVERSION_LOCK = asyncio.Lock()
++
++
++def _find_soffice() -> str | None:
++    return shutil.which("soffice") or shutil.which("libreoffice")
++
++
++def _cache_dir() -> Path:
++    return get_runtime_subdir("document-previews")
++
++
++def _cache_key(resolved: Path, stat: os.stat_result) -> str:
++    version = "\0".join((os.path.normcase(str(resolved)), str(stat.st_mtime_ns), str(stat.st_size)))
++    return hashlib.sha256(version.encode("utf-8")).hexdigest()
++
++
++def _cache_file_for(resolved: Path, stat: os.stat_result) -> Path:
++    return _cache_dir() / f"{_cache_key(resolved, stat)}.pdf"
++
++
++def _read_cached_pdf(cache_file: Path) -> bytes | None:
++    try:
++        if not cache_file.is_file() or cache_file.stat().st_size > MAX_DOCUMENT_PREVIEW_BYTES:
++            return None
++        data = cache_file.read_bytes()
++    except OSError:
++        return None
++    # Refresh recency so eviction keeps the documents actually being read.
++    try:
++        os.utime(cache_file, None)
++    except OSError:
++        pass
++    return data
++
++
++def _store_cached_pdf(cache_file: Path, data: bytes) -> None:
++    tmp = cache_file.with_suffix(f".{os.getpid()}.tmp")
++    try:
++        tmp.write_bytes(data)
++        tmp.replace(cache_file)
++    except OSError:
++        tmp.unlink(missing_ok=True)
++        return
++    _evict_cache(cache_file.parent)
++
++
++def _evict_cache(directory: Path) -> None:
++    entries: list[tuple[float, int, Path]] = []
++    total = 0
++    try:
++        for item in directory.glob("*.pdf"):
++            try:
++                stat = item.stat()
++            except OSError:
++                continue
++            entries.append((stat.st_mtime, stat.st_size, item))
++            total += stat.st_size
++    except OSError:
++        return
++    if total <= DOCUMENT_CACHE_MAX_BYTES:
++        return
++    for _, size, item in sorted(entries, key=lambda entry: entry[0]):
++        if total <= DOCUMENT_CACHE_MAX_BYTES:
++            break
++        try:
++            item.unlink()
++        except OSError:
++            continue
++        total -= size
++
++
++def _read_pdf_bytes(resolved: Path) -> bytes:
++    size = resolved.stat().st_size
++    if size > MAX_DOCUMENT_PREVIEW_BYTES:
++        raise WebUIFilePreviewError(413, "document is too large to preview (maximum 8 MiB)")
++    with open(resolved, "rb") as f:
++        prefix = f.read(5)
++        if not prefix.startswith(b"%PDF-"):
++            raise WebUIFilePreviewError(415, "file is not a readable PDF document")
++        data = prefix + f.read(MAX_DOCUMENT_PREVIEW_BYTES + 1 - len(prefix))
++    if len(data) > MAX_DOCUMENT_PREVIEW_BYTES:
++        raise WebUIFilePreviewError(413, "document is too large to preview (maximum 8 MiB)")
++    return data
++
++
++async def _run_soffice(soffice: str, resolved: Path, outdir: Path, profile: Path) -> None:
++    command = [
++        soffice,
++        f"-env:UserInstallation={profile.as_uri()}",
++        "--headless",
++        "--norestore",
++        "--convert-to",
++        "pdf",
++        "--outdir",
++        str(outdir),
++        str(resolved),
++    ]
++    try:
++        process = await asyncio.create_subprocess_exec(
++            *command,
++            stdout=asyncio.subprocess.DEVNULL,
++            stderr=asyncio.subprocess.PIPE,
++        )
++    except OSError as exc:
++        raise WebUIFilePreviewError(
++            422, "document conversion failed", code="office_conversion_failed",
++        ) from exc
++    try:
++        await asyncio.wait_for(process.communicate(), timeout=OFFICE_CONVERT_TIMEOUT_SECONDS)
++    except asyncio.TimeoutError as exc:
++        process.kill()
++        await process.wait()
++        raise WebUIFilePreviewError(
++            504, "document conversion timed out", code="office_conversion_timeout",
++        ) from exc
++    if process.returncode != 0:
++        raise WebUIFilePreviewError(422, "document conversion failed", code="office_conversion_failed")
++
++
++def _prepare_conversion_dirs(tmp: Path) -> tuple[Path, Path]:
++    profile = tmp / "profile"
++    outdir = tmp / "out"
++    profile.mkdir()
++    outdir.mkdir()
++    return profile, outdir
++
++
++def _collect_converted_pdf(outdir: Path, resolved: Path, cache_file: Path) -> bytes:
++    produced = outdir / f"{resolved.stem}.pdf"
++    if not produced.is_file():
++        raise WebUIFilePreviewError(422, "document conversion failed", code="office_conversion_failed")
++    if produced.stat().st_size > MAX_DOCUMENT_PREVIEW_BYTES:
++        raise WebUIFilePreviewError(413, "document is too large to preview (maximum 8 MiB)")
++    data = produced.read_bytes()
++    _store_cached_pdf(cache_file, data)
++    return data
++
++
++async def _convert_office_to_pdf(resolved: Path) -> bytes:
++    soffice = await asyncio.to_thread(_find_soffice)
++    if soffice is None:
++        raise WebUIFilePreviewError(
++            501, "LibreOffice is required to preview this document", code="office_converter_missing",
++        )
++    stat = await asyncio.to_thread(resolved.stat)
++    if stat.st_size > MAX_DOCUMENT_PREVIEW_BYTES:
++        raise WebUIFilePreviewError(413, "document is too large to preview (maximum 8 MiB)")
++    cache_file = await asyncio.to_thread(_cache_file_for, resolved, stat)
++    cached = await asyncio.to_thread(_read_cached_pdf, cache_file)
++    if cached is not None:
++        return cached
++
++    async with _CONVERSION_LOCK:
++        # Another request may have populated the cache while we waited.
++        cached = await asyncio.to_thread(_read_cached_pdf, cache_file)
++        if cached is not None:
++            return cached
++        tmp = Path(await asyncio.to_thread(tempfile.mkdtemp, prefix="nanobot-doc-preview-"))
++        try:
++            profile, outdir = await asyncio.to_thread(_prepare_conversion_dirs, tmp)
++            await _run_soffice(soffice, resolved, outdir, profile)
++            return await asyncio.to_thread(_collect_converted_pdf, outdir, resolved, cache_file)
++        finally:
++            await asyncio.to_thread(shutil.rmtree, tmp, ignore_errors=True)
++
++
++def _pdf_payload(
++    resolved: Path, scope: WorkspaceScope, data: bytes, source_size: int, download_url: str | None,
++) -> dict[str, Any]:
++    return {
++        "path": str(resolved),
++        "display_path": _display_path(resolved, scope.project_path),
++        "project_path": str(scope.project_path),
++        "size": source_size,
++        "kind": "pdf",
++        "mime_type": "application/pdf",
++        "data_url": f"data:application/pdf;base64,{base64.b64encode(data).decode('ascii')}",
++        "download_url": download_url,
++    }
++
++
++async def document_preview_payload(
++    raw_path: str | None,
++    *,
++    scope: WorkspaceScope,
++    resolve_media: Callable[[str], Path] | None = None,
++    sign_download: Callable[[Path], dict[str, str] | None] | None = None,
++) -> dict[str, Any]:
++    """Return a bounded inline PDF preview for a PDF or Office document.
++
++    ``resolve_media`` resolves a signed ``/api/media/...`` attachment reference to
++    a filesystem path through the same signature and scope checks used to serve
++    it; plain paths go through the standard preview path policy. ``sign_download``
++    produces a signed URL so the viewer keeps a download action beside the PDF.
++    """
++    reference = (raw_path or "").strip()
++    if reference.startswith(_MEDIA_REFERENCE_PREFIX) and resolve_media is not None:
++        resolved = await asyncio.to_thread(resolve_media, reference)
++    else:
++        resolved = await asyncio.to_thread(resolve_file_path, raw_path, scope=scope)
++
++    if not is_document_preview_path(resolved):
++        raise WebUIFilePreviewError(415, "this file type cannot be previewed as a document")
++
++    source_size = (await asyncio.to_thread(resolved.stat)).st_size
++    try:
++        if resolved.suffix.lower().lstrip(".") == "pdf":
++            data = await asyncio.to_thread(_read_pdf_bytes, resolved)
++        else:
++            data = await _convert_office_to_pdf(resolved)
++    except WebUIFilePreviewError as exc:
++        # The file resolved but cannot be rendered; still offer a signed download.
++        if sign_download is not None:
++            signed = await asyncio.to_thread(sign_download, resolved)
++            exc.download_url = signed.get("url") if signed else None
++        raise
++    download_url = None
++    if sign_download is not None:
++        signed = await asyncio.to_thread(sign_download, resolved)
++        download_url = signed.get("url") if signed else None
++    return await asyncio.to_thread(_pdf_payload, resolved, scope, data, source_size, download_url)
+diff --git a/nanobot/webui/file_preview.py b/nanobot/webui/file_preview.py
+index 3ab4ad405..714fa5e96 100644
+--- a/nanobot/webui/file_preview.py
++++ b/nanobot/webui/file_preview.py
+@@ -12,10 +12,23 @@ from nanobot.security.workspace_policy import WorkspaceBoundaryError, resolve_al
+ 
+ MAX_FILE_PREVIEW_BYTES = 384 * 1024
+ MAX_IMAGE_PREVIEW_BYTES = 8 * 1024 * 1024
++# PDF and Office documents share the raster budget: a bounded binary preview.
++MAX_DOCUMENT_PREVIEW_BYTES = 8 * 1024 * 1024
++# Extensions rendered through the document preview endpoint (PDF passthrough or
++# LibreOffice conversion). CSV stays a text preview, so it is deliberately absent.
++DOCUMENT_PREVIEW_EXTENSIONS = frozenset({
++    "pdf", "doc", "docx", "odt", "rtf",
++    "xls", "xlsx", "ods", "ppt", "pptx", "odp",
++})
+ # Non-printable ASCII control bytes, excluding \t, \n, \v, \f, \r, and ESC (ANSI logs).
+ _BINARY_CONTROL_RE = re.compile(rb"[\x00-\x08\x0e-\x1a\x1c-\x1f\x7f]")
+ 
+ 
++def is_document_preview_path(path: str | Path) -> bool:
++    """Whether a path names a PDF or Office document the document endpoint can render."""
++    return Path(str(path).split("?", 1)[0].split("#", 1)[0]).suffix.lower().lstrip(".") in DOCUMENT_PREVIEW_EXTENSIONS
++
++
+ def _is_binary_content(sample: bytes) -> bool:
+     return sample.startswith(b"%PDF-") or bool(_BINARY_CONTROL_RE.search(sample))
+ 
+@@ -36,10 +49,14 @@ def _image_mime(prefix: bytes) -> str | None:
+ class WebUIFilePreviewError(ValueError):
+     """Raised when a file cannot be previewed through the WebUI."""
+ 
+-    def __init__(self, status: int, message: str) -> None:
++    def __init__(
++        self, status: int, message: str, *, code: str | None = None, download_url: str | None = None,
++    ) -> None:
+         super().__init__(message)
+         self.status = status
+         self.message = message
++        self.code = code
++        self.download_url = download_url
+ 
+ 
+ def file_reference_payload(raw_path: str | None, *, scope: WorkspaceScope) -> dict[str, str | None]:
+@@ -121,7 +138,10 @@ def file_preview_availability_payload(
+         size = resolved.stat().st_size
+     except OSError as e:
+         raise WebUIFilePreviewError(500, "failed to read file") from e
+-    if _image_mime(prefix):
++    if is_document_preview_path(resolved):
++        if size > MAX_DOCUMENT_PREVIEW_BYTES:
++            raise WebUIFilePreviewError(413, "document is too large to preview (maximum 8 MiB)")
++    elif _image_mime(prefix):
+         if size > MAX_IMAGE_PREVIEW_BYTES:
+             raise WebUIFilePreviewError(413, "image is too large to preview (maximum 8 MiB)")
+     elif _is_binary_content(prefix):
+diff --git a/nanobot/webui/inbound_commands.py b/nanobot/webui/inbound_commands.py
+index 9e7cd7dcd..d96b89a6a 100644
+--- a/nanobot/webui/inbound_commands.py
++++ b/nanobot/webui/inbound_commands.py
+@@ -55,6 +55,7 @@ from nanobot.utils.prompt_templates import render_template
+ from nanobot.webui.active_dialogue_feed import ActiveDialogueFeed
+ from nanobot.webui.attachments import inspect_local_attachment
+ from nanobot.webui.cli_apps_api import normalize_cli_app_mentions
++from nanobot.webui.document_preview import document_preview_payload
+ from nanobot.webui.file_preview import (
+     WebUIFilePreviewError,
+     file_preview_availability_payload,
+@@ -1209,6 +1210,42 @@ class WebUICommandRouter:
+                 await self.send_webui_response(connection, request_id, result=result)
+             return
+ 
++        if action == "temporary_chat.document_preview":
++            # Read-only document preview; like file_preview it stays outside the
++            # mutation replay cache so private content never outlives the request.
++            preview_payload = cast(dict[str, object], payload)
++            chat_id = preview_payload.get("chat_id")
++            path = preview_payload.get("path")
++            if not isinstance(chat_id, str) or not isinstance(path, str):
++                await self.send_webui_response(
++                    connection, request_id, status=400, message="invalid preview request",
++                )
++                return
++            try:
++                policy = self._temporary_chats.message_policy(connection, chat_id, "")
++                if policy is None:
++                    raise TemporaryChatError("temporary_chat_unavailable")
++                scope = policy.workspace_scope
++                result = await document_preview_payload(
++                    path, scope=scope,
++                    resolve_media=lambda ref: self._media.resolve_media_reference(
++                        ref, scope_for_session=lambda _key: scope,
++                    ),
++                    sign_download=self._media.sign_or_stage_media_path,
++                )
++            except TemporaryChatError as exc:
++                await self.send_webui_response(
++                    connection, request_id, status=404, message=exc.detail,
++                )
++            except WebUIFilePreviewError as exc:
++                await self.send_webui_response(
++                    connection, request_id, status=exc.status, message=exc.message,
++                    code=exc.code, download_url=exc.download_url,
++                )
++            else:
++                await self.send_webui_response(connection, request_id, result=result)
++            return
++
+         payload_digest = hashlib.sha256(
+             json.dumps(
+                 payload,
+@@ -1443,13 +1480,20 @@ class WebUICommandRouter:
+         result: Any = None,
+         status: int | None = None,
+         message: str | None = None,
++        code: str | None = None,
++        download_url: str | None = None,
+         on_sent: Callable[[], None] | None = None,
+     ) -> None:
+         payload: dict[str, Any] = {"event": "webui_response", "request_id": request_id, "ok": status is None}
+         if status is None:
+             payload["result"] = result
+         else:
+-            payload["error"] = {"status": status, "message": message or "WebUI mutation failed"}
++            error: dict[str, Any] = {"status": status, "message": message or "WebUI mutation failed"}
++            if code:
++                error["code"] = code
++            if download_url:
++                error["download_url"] = download_url
++            payload["error"] = error
+         await self._transport.webui_send_raw(
+             connection, json.dumps(payload, ensure_ascii=False), label=" webui_response ",
+             on_sent=on_sent if status is None else None,
+diff --git a/nanobot/webui/media_api.py b/nanobot/webui/media_api.py
+index cfebefee0..6a4b21476 100644
+--- a/nanobot/webui/media_api.py
++++ b/nanobot/webui/media_api.py
+@@ -202,57 +202,97 @@ def signed_media_attachments(
+     return out
+ 
+ 
+-def serve_signed_media(
++def resolve_signed_media(
+     sig: str,
+     payload: str,
+     *,
+     secret: bytes,
+-    request: WsRequest | None = None,
+     media_dir: MediaDirProvider = _default_media_dir,
+     scope_for_session: Callable[[str], WorkspaceScope | None] | None = None,
+-) -> Response:
+-    """Serve a signed media URL, including browser-friendly byte ranges."""
++) -> tuple[Path, bool]:
++    """Verify a signed media reference and return its path and borrowed flag."""
+     try:
+         provided_mac = b64url_decode(sig)
+     except (ValueError, binascii.Error):
+-        return _http_error(401, "invalid signature")
++        raise WebUIFilePreviewError(401, "invalid signature")
+     expected_mac = hmac.new(secret, payload.encode("ascii"), hashlib.sha256).digest()[:16]
+     if not hmac.compare_digest(expected_mac, provided_mac):
+-        return _http_error(401, "invalid signature")
++        raise WebUIFilePreviewError(401, "invalid signature")
+     try:
+-        rel_bytes = b64url_decode(payload)
+-        rel_str = rel_bytes.decode("utf-8")
++        rel_str = b64url_decode(payload).decode("utf-8")
+     except (ValueError, binascii.Error, UnicodeDecodeError):
+-        return _http_error(400, "invalid payload")
++        raise WebUIFilePreviewError(400, "invalid payload")
+     # NUL cannot start a legacy filesystem-relative path.
+     borrowed = rel_str.startswith("\0")
+     if borrowed:
+         try:
+             raw_reference: object = json.loads(rel_str[1:])
+-            if not isinstance(raw_reference, list) or scope_for_session is None:
+-                return _http_error(400, "invalid local attachment")
+-            reference = cast(list[object], raw_reference)
+-            if len(reference) != 2:
+-                return _http_error(400, "invalid local attachment")
+-            session_key, path = reference
+-            if not isinstance(session_key, str) or not isinstance(path, str):
+-                return _http_error(400, "invalid local attachment")
+-            scope = scope_for_session(session_key)
+-            if scope is None:
+-                return _http_error(404, "attachment unavailable")
++        except ValueError:
++            raise WebUIFilePreviewError(400, "invalid local attachment")
++        if not isinstance(raw_reference, list) or scope_for_session is None:
++            raise WebUIFilePreviewError(400, "invalid local attachment")
++        reference = cast(list[object], raw_reference)
++        if len(reference) != 2:
++            raise WebUIFilePreviewError(400, "invalid local attachment")
++        session_key, path = reference
++        if not isinstance(session_key, str) or not isinstance(path, str):
++            raise WebUIFilePreviewError(400, "invalid local attachment")
++        scope = scope_for_session(session_key)
++        if scope is None:
++            raise WebUIFilePreviewError(404, "attachment unavailable")
++        try:
+             candidate = resolve_file_path(path, scope=scope, literal=True)
+         except (ValueError, WebUIFilePreviewError) as exc:
+-            return _http_error(getattr(exc, "status", 404), "attachment unavailable")
++            raise WebUIFilePreviewError(getattr(exc, "status", 404), "attachment unavailable")
+     else:
+         try:
+             media_root = media_dir(None).resolve()
+             candidate = (media_root / rel_str).resolve()
+             candidate.relative_to(media_root)
+         except (OSError, ValueError):
+-            return _http_error(404, "not found")
++            raise WebUIFilePreviewError(404, "not found")
+         if not candidate.is_file():
+-            return _http_error(404, "not found")
++            raise WebUIFilePreviewError(404, "not found")
++    return candidate, borrowed
++
++
++_MEDIA_REFERENCE_RE = re.compile(r"^/api/media/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)$")
++
++
++def resolve_media_reference(
++    reference: str,
++    *,
++    secret: bytes,
++    media_dir: MediaDirProvider = _default_media_dir,
++    scope_for_session: Callable[[str], WorkspaceScope | None] | None = None,
++) -> Path:
++    """Resolve a signed ``/api/media/<sig>/<payload>`` URL to a readable path."""
++    match = _MEDIA_REFERENCE_RE.match(reference.split("?", 1)[0].split("#", 1)[0])
++    if match is None:
++        raise WebUIFilePreviewError(400, "invalid media reference")
++    candidate, _ = resolve_signed_media(
++        match.group(1), match.group(2), secret=secret, media_dir=media_dir,
++        scope_for_session=scope_for_session,
++    )
++    return candidate
+ 
++
++def serve_signed_media(
++    sig: str,
++    payload: str,
++    *,
++    secret: bytes,
++    request: WsRequest | None = None,
++    media_dir: MediaDirProvider = _default_media_dir,
++    scope_for_session: Callable[[str], WorkspaceScope | None] | None = None,
++) -> Response:
++    """Serve a signed media URL, including browser-friendly byte ranges."""
++    try:
++        candidate, borrowed = resolve_signed_media(
++            sig, payload, secret=secret, media_dir=media_dir, scope_for_session=scope_for_session,
++        )
++    except WebUIFilePreviewError as exc:
++        return _http_error(exc.status, exc.message)
+     return _serve_media_file(candidate, request=request, borrowed=borrowed)
+ 
+ 
+diff --git a/nanobot/webui/media_gateway.py b/nanobot/webui/media_gateway.py
+index b3c33308e..af164d85e 100644
+--- a/nanobot/webui/media_gateway.py
++++ b/nanobot/webui/media_gateway.py
+@@ -12,6 +12,7 @@ from nanobot.config.paths import get_media_dir
+ from nanobot.security.workspace_access import WorkspaceScope
+ from nanobot.webui.media_api import (
+     media_attachment_kind,
++    resolve_media_reference,
+     serve_signed_media,
+     sign_local_attachment,
+     sign_media_path,
+@@ -58,6 +59,19 @@ class WebUIMediaGateway:
+             scope_for_session=scope_for_session,
+         )
+ 
++    def resolve_media_reference(
++        self,
++        reference: str,
++        *,
++        scope_for_session: Callable[[str], WorkspaceScope | None] | None = None,
++    ) -> Path:
++        return resolve_media_reference(
++            reference,
++            secret=self.secret,
++            media_dir=self._media_dir,
++            scope_for_session=scope_for_session,
++        )
++
+     def sign_or_stage_media_path(self, path: Path) -> dict[str, str] | None:
+         return sign_or_stage_media_path(
+             path,
+diff --git a/nanobot/webui/ws_http.py b/nanobot/webui/ws_http.py
+index 193c23ec4..020143f6f 100644
+--- a/nanobot/webui/ws_http.py
++++ b/nanobot/webui/ws_http.py
+@@ -54,6 +54,7 @@ from nanobot.webui.channel_history import (
+     has_public_channel_history,
+     read_channel_history,
+ )
++from nanobot.webui.document_preview import document_preview_payload
+ from nanobot.webui.file_preview import (
+     WebUIFilePreviewError,
+     file_preview_availability_payload,
+@@ -245,6 +246,7 @@ _SESSION_TRACE_DETAIL_RE = re.compile(r"^/api/sessions/([^/]+)/webui-thread/trac
+ _SESSION_WEBUI_THREAD_RE = re.compile(r"^/api/sessions/([^/]+)/webui-thread$")
+ _SESSION_CONTEXT_RE = re.compile(r"^/api/sessions/([^/]+)/context$")
+ _SESSION_FILE_PREVIEW_RE = re.compile(r"^/api/sessions/([^/]+)/file-preview$")
++_SESSION_DOCUMENT_PREVIEW_RE = re.compile(r"^/api/sessions/([^/]+)/document-preview$")
+ _SESSION_AUTOMATIONS_RE = re.compile(r"^/api/sessions/([^/]+)/automations$")
+ _SESSION_SUBAGENT_THREAD_RE = re.compile(r"/api/sessions/([^/]+)/subagents/([^/]+)/webui-thread")
+ _SESSION_SUBAGENTS_RE = re.compile(r"/api/sessions/([^/]+)/subagents")
+@@ -896,6 +898,10 @@ class GatewayHTTPHandler:
+         if m:
+             return await asyncio.to_thread(self._handle_file_preview, request, m.group(1))
+ 
++        m = _SESSION_DOCUMENT_PREVIEW_RE.match(got)
++        if m:
++            return await self._handle_document_preview(request, m.group(1))
++
+         m = _SESSION_AUTOMATIONS_RE.match(got)
+         if m:
+             return await asyncio.to_thread(self._handle_session_automations, request, m.group(1))
+@@ -1497,6 +1503,34 @@ class GatewayHTTPHandler:
+             extra_headers=_NO_STORE_HEADERS,
+         )
+ 
++    async def _handle_document_preview(self, request: WsRequest, key: str) -> Response:
++        decoded_key = self._authorize_websocket_session(request, key)
++        if isinstance(decoded_key, Response):
++            return decoded_key
++        path = _query_first(_parse_query(request.path), "path")
++        try:
++            scope = await asyncio.to_thread(self.workspaces.scope_for_session_key, decoded_key)
++            payload = await document_preview_payload(
++                path,
++                scope=scope,
++                resolve_media=lambda ref: self.media.resolve_media_reference(
++                    ref, scope_for_session=self._media_scope_for_session,
++                ),
++                sign_download=self.media.sign_or_stage_media_path,
++            )
++        except WebUIFilePreviewError as e:
++            data: dict[str, Any] = {"error": e.message}
++            if e.code:
++                data["code"] = e.code
++            if e.download_url:
++                data["download_url"] = e.download_url
++            return _http_json_response(data, status=e.status, extra_headers=_NO_STORE_HEADERS)
++        return _http_json_response(
++            payload,
++            accept_encoding=_combined_list_header(request.headers, "Accept-Encoding"),
++            extra_headers=_NO_STORE_HEADERS,
++        )
++
+     def _handle_session_automations(self, request: WsRequest, key: str) -> Response:
+         decoded_key = self._authorize_websocket_session(request, key)
+         if isinstance(decoded_key, Response):
+diff --git a/tests/webui/test_document_preview.py b/tests/webui/test_document_preview.py
+new file mode 100644
+index 000000000..4a14b1af2
+--- /dev/null
++++ b/tests/webui/test_document_preview.py
+@@ -0,0 +1,235 @@
++from __future__ import annotations
++
++import asyncio
++import base64
++import json
++from pathlib import Path
++from types import SimpleNamespace
++from urllib.parse import quote, urlencode
++
++import pytest
++from websockets.datastructures import Headers
++from websockets.http11 import Request
++
++from nanobot.bus.queue import MessageBus
++from nanobot.channels.websocket.runtime import WebSocketConfig
++from nanobot.security.workspace_access import default_workspace_scope
++from nanobot.session.manager import SessionManager
++from nanobot.webui import document_preview
++from nanobot.webui.document_preview import document_preview_payload
++from nanobot.webui.file_preview import WebUIFilePreviewError
++from nanobot.webui.gateway_services import build_gateway_services
++
++PDF_BYTES = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< >>\n%%EOF\n"
++SESSION_KEY = "websocket:browser"
++
++
++@pytest.fixture
++async def gateway(tmp_path, monkeypatch):
++    monkeypatch.setattr("nanobot.config.paths.get_data_dir", lambda: tmp_path / "data")
++    workspace = tmp_path / "workspace"
++    workspace.mkdir()
++    sessions = SessionManager(workspace, sessions_root=tmp_path / "sessions")
++    services = build_gateway_services(
++        config=WebSocketConfig(), bus=MessageBus(), session_manager=sessions,
++        static_dist_path=None, workspace_path=workspace,
++        default_restrict_to_workspace=True,
++        runtime_model_name=lambda: "test-model", runtime_surface="gateway",
++        runtime_capabilities_overrides=None, config_path=tmp_path / "config.json",
++        channel_runtime_status=lambda: {},
++    )
++    token = services.tokens.issue_api_token(60)
++    connection = SimpleNamespace(remote_address=("127.0.0.1", 12345))
++    session = sessions.get_or_create(SESSION_KEY)
++    session.add_message("user", "hello")
++    sessions.save(session)
++
++    async def get(path, *, authenticated=True):
++        headers = Headers({"Authorization": f"Bearer {token}"}) if authenticated else Headers()
++        return await services.http.dispatch(connection, Request(path, headers))
++
++    try:
++        yield workspace, get
++    finally:
++        await sessions.state.aclose()
++
++
++def _preview_path(path: str) -> str:
++    return f"/api/sessions/{quote(SESSION_KEY, safe='')}/document-preview?{urlencode({'path': path})}"
++
++
++class _FakeProcess:
++    def __init__(self, returncode: int = 0, *, hang: bool = False, produce=None) -> None:
++        self.returncode = returncode
++        self._hang = hang
++        self._produce = produce
++        self.killed = False
++
++    async def communicate(self):
++        if self._produce is not None:
++            self._produce()
++        if self._hang:
++            await asyncio.sleep(3600)
++        return (b"", b"")
++
++    def kill(self) -> None:
++        self.killed = True
++        self.returncode = -9
++
++    async def wait(self) -> int:
++        return self.returncode
++
++
++def _soffice_factory(*, returncode: int = 0, hang: bool = False, pdf: bytes = PDF_BYTES):
++    async def factory(*command, **kwargs):
++        outdir = Path(command[command.index("--outdir") + 1])
++        source = Path(command[-1])
++
++        def produce() -> None:
++            (outdir / f"{source.stem}.pdf").write_bytes(pdf)
++
++        return _FakeProcess(returncode, hang=hang, produce=produce if returncode == 0 else None)
++
++    return factory
++
++
++async def test_document_preview_requires_auth_and_guarded_path(gateway, tmp_path):
++    workspace, get = gateway
++    (workspace / "report.pdf").write_bytes(PDF_BYTES)
++
++    assert (await get(_preview_path("report.pdf"), authenticated=False)).status_code == 401
++
++    outside = tmp_path / "outside.pdf"
++    outside.write_bytes(PDF_BYTES)
++    assert (await get(_preview_path(str(outside)))).status_code == 403
++    assert (await get(_preview_path("missing.pdf"))).status_code == 404
++
++    (workspace / "notes.txt").write_text("plain text", encoding="utf-8")
++    assert (await get(_preview_path("notes.txt"))).status_code == 415
++
++
++async def test_pdf_passthrough_and_size_limit(gateway, monkeypatch):
++    workspace, get = gateway
++    (workspace / "report.pdf").write_bytes(PDF_BYTES)
++
++    response = await get(_preview_path("report.pdf"))
++    assert response.status_code == 200
++    body = json.loads(response.body)
++    assert body["kind"] == "pdf"
++    assert body["mime_type"] == "application/pdf"
++    assert base64.b64decode(body["data_url"].split(",", 1)[1]) == PDF_BYTES
++    assert body["download_url"].startswith("/api/media/")
++
++    monkeypatch.setattr(document_preview, "MAX_DOCUMENT_PREVIEW_BYTES", 8)
++    too_large = await get(_preview_path("report.pdf"))
++    assert too_large.status_code == 413
++    assert json.loads(too_large.body)["download_url"].startswith("/api/media/")
++
++
++async def test_office_conversion_success_and_cache_hit(gateway, monkeypatch):
++    workspace, get = gateway
++    (workspace / "report.docx").write_bytes(b"PK\x03\x04office")
++    monkeypatch.setattr(document_preview, "_find_soffice", lambda: "/usr/bin/soffice")
++    calls = {"count": 0}
++
++    async def counting_factory(*command, **kwargs):
++        calls["count"] += 1
++        return await _soffice_factory()(*command, **kwargs)
++
++    monkeypatch.setattr(asyncio, "create_subprocess_exec", counting_factory)
++
++    first = await get(_preview_path("report.docx"))
++    assert first.status_code == 200
++    body = json.loads(first.body)
++    assert body["kind"] == "pdf"
++    assert base64.b64decode(body["data_url"].split(",", 1)[1]) == PDF_BYTES
++    assert calls["count"] == 1
++
++    # A second read of the unchanged file is served from the cache, not reconverted.
++    async def fail_factory(*command, **kwargs):
++        raise AssertionError("cache hit must not spawn LibreOffice")
++
++    monkeypatch.setattr(asyncio, "create_subprocess_exec", fail_factory)
++    second = await get(_preview_path("report.docx"))
++    assert second.status_code == 200
++    assert json.loads(second.body)["kind"] == "pdf"
++    assert calls["count"] == 1
++
++
++async def test_office_converter_missing_returns_code_and_download(gateway, monkeypatch):
++    workspace, get = gateway
++    (workspace / "report.docx").write_bytes(b"PK\x03\x04office")
++    monkeypatch.setattr(document_preview, "_find_soffice", lambda: None)
++
++    response = await get(_preview_path("report.docx"))
++    assert response.status_code == 501
++    body = json.loads(response.body)
++    assert body["code"] == "office_converter_missing"
++    assert body["download_url"].startswith("/api/media/")
++
++
++async def test_office_conversion_failure_and_timeout(gateway, monkeypatch):
++    workspace, get = gateway
++    (workspace / "report.docx").write_bytes(b"PK\x03\x04office")
++    monkeypatch.setattr(document_preview, "_find_soffice", lambda: "/usr/bin/soffice")
++
++    monkeypatch.setattr(asyncio, "create_subprocess_exec", _soffice_factory(returncode=1))
++    failed = await get(_preview_path("report.docx"))
++    assert failed.status_code == 422
++    assert json.loads(failed.body)["code"] == "office_conversion_failed"
++
++    monkeypatch.setattr(document_preview, "OFFICE_CONVERT_TIMEOUT_SECONDS", 0.05)
++    monkeypatch.setattr(asyncio, "create_subprocess_exec", _soffice_factory(hang=True))
++    timed_out = await get(_preview_path("report.docx"))
++    assert timed_out.status_code == 504
++    assert json.loads(timed_out.body)["code"] == "office_conversion_timeout"
++
++
++async def test_media_attachment_reference_resolves_through_signature(gateway, monkeypatch):
++    workspace, get = gateway
++    monkeypatch.setattr(document_preview, "_find_soffice", lambda: "/usr/bin/soffice")
++    monkeypatch.setattr(asyncio, "create_subprocess_exec", _soffice_factory())
++
++    # A delivered attachment lives under the media root and is referenced by its signed URL.
++    from nanobot.config.paths import get_media_dir
++
++    media = get_media_dir("websocket")
++    media.mkdir(parents=True, exist_ok=True)
++    attachment = media / "tekst.pdf"
++    attachment.write_bytes(PDF_BYTES)
++    from nanobot.webui.media_api import sign_media_path
++
++    secret = b"test-secret"
++    signed = sign_media_path(attachment, secret=secret, media_dir=lambda channel=None: get_media_dir(channel))
++    assert signed is not None
++
++    scope = default_workspace_scope(workspace, restrict_to_workspace=True)
++    payload = await document_preview_payload(
++        signed, scope=scope,
++        resolve_media=lambda ref: _resolve_with_secret(ref, secret),
++    )
++    assert payload["kind"] == "pdf"
++    assert base64.b64decode(payload["data_url"].split(",", 1)[1]) == PDF_BYTES
++
++
++def _resolve_with_secret(reference: str, secret: bytes) -> Path:
++    from nanobot.webui.media_api import resolve_media_reference
++
++    return resolve_media_reference(reference, secret=secret)
++
++
++async def test_payload_rejects_non_document_and_oversized_office(tmp_path, monkeypatch):
++    workspace = tmp_path / "workspace"
++    workspace.mkdir()
++    scope = default_workspace_scope(workspace, restrict_to_workspace=True)
++    (workspace / "notes.txt").write_text("text", encoding="utf-8")
++    with pytest.raises(WebUIFilePreviewError) as type_err:
++        await document_preview_payload("notes.txt", scope=scope)
++    assert type_err.value.status == 415
++
++    (workspace / "big.docx").write_bytes(b"PK\x03\x04office")
++    monkeypatch.setattr(document_preview, "MAX_DOCUMENT_PREVIEW_BYTES", 2)
++    monkeypatch.setattr(document_preview, "_find_soffice", lambda: "/usr/bin/soffice")
++    with pytest.raises(WebUIFilePreviewError) as size_err:
++        await document_preview_payload("big.docx", scope=scope)
++    assert size_err.value.status == 413
+diff --git a/tests/webui/test_file_preview.py b/tests/webui/test_file_preview.py
+index e62d2e86f..2bcdcfa10 100644
+--- a/tests/webui/test_file_preview.py
++++ b/tests/webui/test_file_preview.py
+@@ -9,6 +9,7 @@ from nanobot.webui.file_preview import (
+     file_preview_availability_payload,
+     file_preview_payload,
+     file_reference_payload,
++    is_document_preview_path,
+ )
+ 
+ PNG = base64.b64decode(
+@@ -170,9 +171,14 @@ def test_text_active_content_truncation_and_binary_rejection(tmp_path: Path) ->
+             file_preview_payload(name, scope=scope)
+         assert preview_err.value.status == 415, f"name={name}"
+ 
+-        with pytest.raises(WebUIFilePreviewError) as probe_err:
+-            file_preview_availability_payload(name, scope=scope)
+-        assert probe_err.value.status == 415, f"name={name}"
++        if is_document_preview_path(name):
++            # PDF and Office documents render through the dedicated document
++            # endpoint, so the availability probe reports them as previewable.
++            assert file_preview_availability_payload(name, scope=scope) == {"available": True}
++        else:
++            with pytest.raises(WebUIFilePreviewError) as probe_err:
++                file_preview_availability_payload(name, scope=scope)
++            assert probe_err.value.status == 415, f"name={name}"
+ 
+     # UTF-8 text with ANSI escape sequences is accepted as text.
+     log_dir = tmp_path / "log"
+diff --git a/webui/src/components/AttachmentCard.tsx b/webui/src/components/AttachmentCard.tsx
+index 93ad045b7..439d8ddff 100644
+--- a/webui/src/components/AttachmentCard.tsx
++++ b/webui/src/components/AttachmentCard.tsx
+@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
+ export const attachmentCardActionClassName = "absolute right-0 top-0 grid h-11 w-11 place-items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
+ 
+ /** The card owns only its information surface; callers own removal, download, and status. */
+-export function AttachmentCard({ name, description, children, action, buttonId, invalid = false, edgeState = "solid", layout = "square", onSealEnd }: {
++export function AttachmentCard({ name, description, children, action, buttonId, invalid = false, edgeState = "solid", layout = "square", onSealEnd, onOpen, openLabel }: {
+   name: string;
+   buttonId?: string;
+   description?: string;
+@@ -22,6 +22,8 @@ export function AttachmentCard({ name, description, children, action, buttonId,
+   edgeState?: PendingEdgeState;
+   layout?: "square" | "compact";
+   onSealEnd?: () => void;
++  onOpen?: () => void;
++  openLabel?: string;
+ }) {
+   const [detailsOpen, setDetailsOpen] = useState(false);
+   const [hintOpen, setHintOpen] = useState(false);
+@@ -40,31 +42,41 @@ export function AttachmentCard({ name, description, children, action, buttonId,
+     <PendingEdgeOverlay state={edgeState} solidTone="card" inset="-inset-px" onSealEnd={onSealEnd} />
+     <TooltipProvider>
+       <Tooltip open={hintOpen && !detailsOpen} onOpenChange={setHintOpen}>
+-        <Popover open={detailsOpen} onOpenChange={changeDetailsOpen}>
+-          <PopoverTrigger asChild>
+-            <TooltipTrigger asChild>
+-              <button type="button" id={buttonId} aria-label={name} aria-description={description}
+-                onKeyDown={(event) => {
+-                  // The trigger retains focus while details are open, including during the layer handoff.
+-                  if (event.key === "Escape" && detailsOpen) {
+-                    event.preventDefault();
+-                    event.stopPropagation();
+-                    changeDetailsOpen(false);
+-                  }
+-                }}
+-                className="absolute inset-0 overflow-hidden rounded-[inherit]">
+-                {children}
+-              </button>
+-            </TooltipTrigger>
+-          </PopoverTrigger>
+-          <PopoverContent side="top" aria-label={name}
+-            onOpenAutoFocus={(event) => event.preventDefault()}
+-            // Focus stays on the trigger; delayed restoration must not steal the next Tab.
+-            onCloseAutoFocus={(event) => event.preventDefault()}
+-            className="w-max max-w-[min(20rem,calc(100vw-2rem))] break-words px-3 py-1.5 text-caption">
+-            {details}
+-          </PopoverContent>
+-        </Popover>
++        {onOpen ? (
++          <TooltipTrigger asChild>
++            <button type="button" id={buttonId} aria-label={openLabel ?? name} aria-description={description}
++              onClick={onOpen}
++              className="absolute inset-0 overflow-hidden rounded-[inherit]">
++              {children}
++            </button>
++          </TooltipTrigger>
++        ) : (
++          <Popover open={detailsOpen} onOpenChange={changeDetailsOpen}>
++            <PopoverTrigger asChild>
++              <TooltipTrigger asChild>
++                <button type="button" id={buttonId} aria-label={name} aria-description={description}
++                  onKeyDown={(event) => {
++                    // The trigger retains focus while details are open, including during the layer handoff.
++                    if (event.key === "Escape" && detailsOpen) {
++                      event.preventDefault();
++                      event.stopPropagation();
++                      changeDetailsOpen(false);
++                    }
++                  }}
++                  className="absolute inset-0 overflow-hidden rounded-[inherit]">
++                  {children}
++                </button>
++              </TooltipTrigger>
++            </PopoverTrigger>
++            <PopoverContent side="top" aria-label={name}
++              onOpenAutoFocus={(event) => event.preventDefault()}
++              // Focus stays on the trigger; delayed restoration must not steal the next Tab.
++              onCloseAutoFocus={(event) => event.preventDefault()}
++              className="w-max max-w-[min(20rem,calc(100vw-2rem))] break-words px-3 py-1.5 text-caption">
++              {details}
++            </PopoverContent>
++          </Popover>
++        )}
+         <TooltipContent side="top" className="max-w-[min(20rem,calc(100vw-2rem))] break-words">{details}</TooltipContent>
+       </Tooltip>
+     </TooltipProvider>
+diff --git a/webui/src/components/AttachmentTile.tsx b/webui/src/components/AttachmentTile.tsx
+index aaf50aac3..1f696412f 100644
+--- a/webui/src/components/AttachmentTile.tsx
++++ b/webui/src/components/AttachmentTile.tsx
+@@ -4,6 +4,7 @@ import { Download } from "@/icons";
+ 
+ import { cn } from "@/lib/utils";
+ import type { LinkedAttachment } from "@/lib/inline-attachments";
++import { isDocumentPreviewPath } from "@/lib/media";
+ import type { UIMediaAttachment } from "@/lib/types";
+ import { ImageThumbnail } from "@/components/ImageGallery";
+ import { ImageLightbox } from "@/components/ImageLightbox";
+@@ -19,9 +20,10 @@ interface AttachmentTileProps {
+   pending?: boolean;
+   edgeState?: PendingEdgeState;
+   onSealEnd?: () => void;
++  onOpenFilePreview?: (path: string) => void;
+ }
+ 
+-export function AttachmentTile({ attachment, className, inline = false, variant = "default", pending = false, edgeState = "solid", onSealEnd }: AttachmentTileProps) {
++export function AttachmentTile({ attachment, className, inline = false, variant = "default", pending = false, edgeState = "solid", onSealEnd, onOpenFilePreview }: AttachmentTileProps) {
+   const { t } = useTranslation();
+   const videoUrl = attachment.url;
+   const [failedUrl, setFailedUrl] = useState<string | undefined>(undefined);
+@@ -79,9 +81,14 @@ export function AttachmentTile({ attachment, className, inline = false, variant
+     className={cn(attachmentCardActionClassName, "text-muted-foreground hover:text-foreground")}>
+     <Download aria-hidden className="size-4" />
+   </a> : undefined;
++  const previewTarget = attachment.url || attachment.name || "";
++  const canPreview = isCompact && available && !!onOpenFilePreview
++    && (isDocumentPreviewPath(attachment.name || "") || isDocumentPreviewPath(previewTarget));
++  const openPreview = canPreview ? () => onOpenFilePreview?.(previewTarget) : undefined;
+ 
+   return <span data-file-attachment className={cn("not-prose inline-flex max-w-full shrink-0 flex-col gap-1 align-top", isCompact ? "w-44" : "w-24", className)}>
+-    <AttachmentCard buttonId={attachment.referenceId} name={name} description={status} action={download} edgeState={edgeState} layout={isCompact ? "compact" : "square"} onSealEnd={onSealEnd}>
++    <AttachmentCard buttonId={attachment.referenceId} name={name} description={status} action={download} edgeState={edgeState} layout={isCompact ? "compact" : "square"} onSealEnd={onSealEnd}
++      onOpen={openPreview} openLabel={canPreview ? t("filePreview.document.open", { name }) : undefined}>
+       <AttachmentTypeFace name={filePath} kind={attachment.kind} layout={isCompact ? "compact" : "square"} displayName={name} />
+     </AttachmentCard>
+     {status ? <span className="break-words text-center text-[11px] leading-4 text-muted-foreground">{status}</span> : null}
+diff --git a/webui/src/components/FilePreviewPanel.tsx b/webui/src/components/FilePreviewPanel.tsx
+index 595c04af0..a446a3377 100644
+--- a/webui/src/components/FilePreviewPanel.tsx
++++ b/webui/src/components/FilePreviewPanel.tsx
+@@ -53,6 +53,8 @@ export function FilePreviewPanel({
+         if (!cancelled) setState({ status: "error",
+           ...(error instanceof ApiError ? {
+             message: error.message,
++            code: error.code,
++            downloadUrl: error.downloadUrl ?? undefined,
+             routeMissing: error.status === 404 && /API route not found/i.test(error.message),
+           } : {}),
+         });
+diff --git a/webui/src/components/FilePreviewPanelView.tsx b/webui/src/components/FilePreviewPanelView.tsx
+index 124c114d8..edc6cd8f4 100644
+--- a/webui/src/components/FilePreviewPanelView.tsx
++++ b/webui/src/components/FilePreviewPanelView.tsx
+@@ -1,19 +1,21 @@
+-import { useContext, useLayoutEffect, useRef, useState } from "react";
++import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+ import { createPortal } from "react-dom";
+ import { BlurMorph } from "@/components/ui/motion-primitives";
+ import { SidebarPanelActionsContext } from "@/components/ui/sidebar-panel";
+ import { useTranslation } from "react-i18next";
+-import { AlertCircle } from "@/icons";
++import { AlertCircle, Download, ExternalLink } from "@/icons";
+ 
+ import { CodeBlock } from "@/components/CodeBlock";
+ import { MarkdownText } from "@/components/MarkdownText";
+ import { ImageLightbox } from "@/components/ImageLightbox";
+ import { fileKindForPath, splitFilePath } from "@/components/FileReferenceChip";
++import { useObjectUrl } from "@/hooks/useObjectUrl";
++import { documentPreviewKind } from "@/lib/media";
+ import type { FilePreviewPayload } from "@/lib/types";
+ 
+ export type FilePreviewPanelState =
+   | { status: "loading" }
+-  | { status: "error"; message?: string; routeMissing?: boolean }
++  | { status: "error"; message?: string; routeMissing?: boolean; code?: string; downloadUrl?: string | null }
+   | { status: "ready"; payload: FilePreviewPayload };
+ 
+ export function FilePreviewPanelView({ path, state, imageOpen, onImageOpenChange, onImageError, onOpenFilePreview }: {
+@@ -32,7 +34,8 @@ export function FilePreviewPanelView({ path, state, imageOpen, onImageOpenChange
+     if (scrollRef.current) scrollRef.current.scrollTop = 0;
+   }, [mode]);
+   const previewKind = fileKindForPath(path);
+-  const markdown = state.status === "ready" && state.payload.kind !== "image"
++  const docKind = documentPreviewKind(path);
++  const markdown = state.status === "ready" && state.payload.kind !== "image" && state.payload.kind !== "pdf"
+     && state.payload.language === "markdown";
+   const displayPath = state.status === "ready" ? state.payload.display_path : path;
+   const { name } = splitFilePath(displayPath);
+@@ -42,8 +45,12 @@ export function FilePreviewPanelView({ path, state, imageOpen, onImageOpenChange
+       ? t("filePreview.routeMissing", {
+           defaultValue: "File preview needs the latest gateway. Restart nanobot gateway and try again.",
+         })
+-      : state.message ?? t("filePreview.failed", { defaultValue: "Could not preview this file." }))
++      : documentErrorMessage(state.code, t)
++        ?? state.message ?? t("filePreview.failed", { defaultValue: "Could not preview this file." }))
+     : null;
++  const loadingLabel = docKind === "office"
++    ? t("filePreview.document.converting", { defaultValue: "Converting document for preview" })
++    : t("filePreview.loading", { defaultValue: "Loading preview" });
+ 
+   const modeLabel = t(mode === "preview" ? "filePreview.source" : "filePreview.preview");
+   const modeControl = <button type="button" onClick={() => setMode(value => value === "preview" ? "source" : "preview")}
+@@ -57,11 +64,11 @@ export function FilePreviewPanelView({ path, state, imageOpen, onImageOpenChange
+           {markdown && (actionsHost ? createPortal(modeControl, actionsHost) : <div className="flex shrink-0 justify-end px-4 py-2">{modeControl}</div>)}
+           <div ref={scrollRef} data-file-preview-scroll tabIndex={0}
+             className="min-h-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60">
+-            <BlurMorph contentKey={contentKey} variant="block" className="min-h-full">
++            <BlurMorph contentKey={contentKey} variant="block" className={docKind ? "h-full min-h-full" : "min-h-full"}>
+             {state.status === "loading" ? (
+-              <div role="status" aria-label={t("filePreview.loading", { defaultValue: "Loading preview..." })}
++              <div role="status" aria-label={loadingLabel}
+                 className="h-full" aria-busy="true">
+-                <span className="sr-only">{t("filePreview.loading", { defaultValue: "Loading preview..." })}</span>
++                <span className="sr-only">{loadingLabel}</span>
+                 <div aria-hidden className="h-full animate-pulse [animation-duration:900ms] motion-reduce:animate-none">
+                   {previewKind === "image" ? <div className="flex h-full items-center justify-center p-4">
+                     <div className="aspect-[8/5] w-full max-w-sm rounded-compact bg-muted/40" />
+@@ -93,8 +100,17 @@ export function FilePreviewPanelView({ path, state, imageOpen, onImageOpenChange
+                     aria-hidden
+                   />
+                   <p>{errorMessage}</p>
++                  {state.downloadUrl ? (
++                    <a href={state.downloadUrl} download={fileName}
++                      className="mt-4 inline-flex items-center gap-1.5 rounded-control px-3 py-1.5 text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
++                      <Download aria-hidden className="size-4" />
++                      {t("filePreview.document.download", { defaultValue: "Download document" })}
++                    </a>
++                  ) : null}
+                 </div>
+               </div>
++            ) : state.payload.kind === "pdf" ? (
++              <PdfDocumentViewer payload={state.payload} fileName={fileName} />
+             ) : state.payload.kind === "image" ? (
+               <div className="flex min-h-full items-center justify-center p-4">
+                 <button type="button" aria-label={`${t("lightbox.open")}: ${fileName}`} onClick={() => onImageOpenChange(true)}
+@@ -140,3 +156,78 @@ export function FilePreviewPanelView({ path, state, imageOpen, onImageOpenChange
+     </section>
+   );
+ }
++
++type PdfPreviewPayload = Extract<FilePreviewPayload, { kind: "pdf" }>;
++
++function documentErrorMessage(
++  code: string | undefined, t: ReturnType<typeof useTranslation>["t"],
++): string | null {
++  switch (code) {
++    case "office_converter_missing":
++      return t("filePreview.document.converterMissing", {
++        defaultValue: "Previewing this document needs LibreOffice on the server. Install it on the host, or build the Docker image with NANOBOT_SYSTEM_TOOLS=office.",
++      });
++    case "office_conversion_failed":
++      return t("filePreview.document.conversionFailed", {
++        defaultValue: "This document could not be converted for preview. Download it to open on your device.",
++      });
++    case "office_conversion_timeout":
++      return t("filePreview.document.conversionTimeout", {
++        defaultValue: "Document conversion timed out. Download it to open on your device.",
++      });
++    default:
++      return null;
++  }
++}
++
++function pdfBlobFromDataUrl(dataUrl: string): Blob | null {
++  if (!dataUrl.startsWith("data:")) return null;
++  const comma = dataUrl.indexOf(",");
++  if (comma < 0) return null;
++  const mime = /^data:([^;,]+)/.exec(dataUrl)?.[1] ?? "application/pdf";
++  try {
++    const binary = atob(dataUrl.slice(comma + 1));
++    const bytes = new Uint8Array(binary.length);
++    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
++    return new Blob([bytes], { type: mime });
++  } catch {
++    return null;
++  }
++}
++
++/** Inline PDF viewer over a blob URL; keeps download and open-in-new-tab actions. */
++function PdfDocumentViewer({ payload, fileName }: { payload: PdfPreviewPayload; fileName: string }) {
++  const { t } = useTranslation();
++  const blob = useMemo(() => pdfBlobFromDataUrl(payload.data_url), [payload.data_url]);
++  const blobUrl = useObjectUrl(blob);
++  const actionClassName = "touch-target inline-flex h-8 items-center gap-1.5 rounded-control px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
++  return (
++    <div className="flex h-full min-h-0 flex-col" data-testid="file-preview-pdf">
++      <div className="flex shrink-0 items-center justify-end gap-1 px-2 py-1.5">
++        {payload.download_url ? (
++          <a href={payload.download_url} download={fileName} className={actionClassName}
++            aria-label={t("message.downloadAttachment", { name: fileName })}>
++            <Download aria-hidden className="size-4" />
++            {t("filePreview.document.download", { defaultValue: "Download document" })}
++          </a>
++        ) : null}
++        {blobUrl ? (
++          <a href={blobUrl} target="_blank" rel="noopener noreferrer" className={actionClassName}>
++            <ExternalLink aria-hidden className="size-4" />
++            {t("filePreview.document.openInNewTab", { defaultValue: "Open in new tab" })}
++          </a>
++        ) : null}
++      </div>
++      {blobUrl ? (
++        <iframe src={blobUrl} title={t("filePreview.document.viewerAria", { defaultValue: "Document preview" })}
++          className="min-h-0 w-full flex-1 border-0 bg-white" />
++      ) : blob ? (
++        <div aria-hidden className="flex-1 animate-pulse bg-muted/30 motion-reduce:animate-none" />
++      ) : (
++        <div className="flex flex-1 items-center justify-center px-8 text-center text-sm text-muted-foreground">
++          {t("filePreview.failed", { defaultValue: "Could not preview this file." })}
++        </div>
++      )}
++    </div>
++  );
++}
+diff --git a/webui/src/components/FileReferenceChip.tsx b/webui/src/components/FileReferenceChip.tsx
+index c2dd13ba5..4236c99d8 100644
+--- a/webui/src/components/FileReferenceChip.tsx
++++ b/webui/src/components/FileReferenceChip.tsx
+@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type
+ import { File, FileArchive, FileAudio, FileChartColumn, FileCode2, FileImage, FileJson2, FileSpreadsheet, FileText, FileVideo2, type IconComponent } from "@/icons";
+ import { useTranslation } from "react-i18next";
+ import { FileActions, useFilePreviewLoader } from "@/components/FileActions";
+-import { inferMediaKind } from "@/lib/media";
++import { inferMediaKind, mediaReferenceName } from "@/lib/media";
+ 
+ import {
+   Tooltip,
+@@ -234,6 +234,8 @@ export function isFilePatternReference(value: string): boolean {
+ }
+ 
+ export function splitFilePath(path: string): { directory: string; name: string } {
++  const referenceName = mediaReferenceName(path);
++  if (referenceName) return { directory: "", name: referenceName };
+   const normalized = path.replace(/\\/g, "/");
+   const slash = normalized.lastIndexOf("/");
+   if (slash < 0) return { directory: "", name: path };
+@@ -244,9 +246,10 @@ export function splitFilePath(path: string): { directory: string; name: string }
+ }
+ 
+ export function fileKindForPath(path: string): FileReferenceKind {
+-  const mediaKind = inferMediaKind({ url: path });
++  const effectivePath = mediaReferenceName(path) ?? path;
++  const mediaKind = inferMediaKind({ url: effectivePath });
+   if (mediaKind === "image" || mediaKind === "video") return mediaKind;
+-  const normalized = path.toLowerCase();
++  const normalized = effectivePath.toLowerCase();
+   const name = normalized.split(/[\\/]/).pop() ?? normalized;
+   const ext = name.includes(".") ? name.split(".").pop() ?? "" : "";
+   if (name === "dockerfile") {
+diff --git a/webui/src/components/MessageBubble.tsx b/webui/src/components/MessageBubble.tsx
+index aee86bed2..14b88dd8d 100644
+--- a/webui/src/components/MessageBubble.tsx
++++ b/webui/src/components/MessageBubble.tsx
+@@ -361,7 +361,7 @@ export function MessageBubble({
+     const mediaSealEnd = completeSeal;
+     const userMedia = message.images?.length
+       ? <ImageGallery images={media} align="right" size="compact" edgeState={mediaEdgeState} onSealEnd={mediaSealEnd} />
+-      : media.length ? <MessageMedia media={media} align="right" pending={isSending} edgeState={mediaEdgeState} onSealEnd={mediaSealEnd} /> : null;
++      : media.length ? <MessageMedia media={media} align="right" pending={isSending} edgeState={mediaEdgeState} onSealEnd={mediaSealEnd} onOpenFilePreview={onOpenFilePreview} /> : null;
+     const sendingIndicator = isSending ? (
+       <span
+         aria-hidden="true"
+@@ -501,7 +501,7 @@ export function MessageBubble({
+               </MarkdownText>
+             )}
+           </div>
+-          {media.length > 0 ? <MessageMedia media={media} align="left" /> : null}
++          {media.length > 0 ? <MessageMedia media={media} align="left" onOpenFilePreview={onOpenFilePreview} /> : null}
+         </InlineImageProvider>
+       )}
+     </div>
+@@ -837,12 +837,14 @@ function MessageMedia({
+   pending = false,
+   edgeState = "solid",
+   onSealEnd,
++  onOpenFilePreview,
+ }: {
+   media: LinkedAttachment[];
+   align: "left" | "right";
+   pending?: boolean;
+   edgeState?: PendingEdgeState;
+   onSealEnd?: () => void;
++  onOpenFilePreview?: (path: string) => void;
+ }) {
+   const inlineImages = useInlineImages();
+   const seen = new Set<string>();
+@@ -860,7 +862,8 @@ function MessageMedia({
+   if (!first) return null;
+   const tile = (item: LinkedAttachment, i: number) => (
+     <AttachmentTile key={`${item.kind}-${i}`} attachment={item} pending={pending} edgeState={edgeState}
+-      onSealEnd={item === first ? onSealEnd : undefined} className={item.kind === "video" ? "my-0" : undefined} />
++      onSealEnd={item === first ? onSealEnd : undefined} className={item.kind === "video" ? "my-0" : undefined}
++      onOpenFilePreview={onOpenFilePreview} />
+   );
+ 
+   return (
+diff --git a/webui/src/components/thread/ThreadShell.tsx b/webui/src/components/thread/ThreadShell.tsx
+index 00180b944..2b467d6b6 100644
+--- a/webui/src/components/thread/ThreadShell.tsx
++++ b/webui/src/components/thread/ThreadShell.tsx
+@@ -56,6 +56,7 @@ import { useNanobotStream, type SendAttachment, type SendOptions } from "@/hooks
+ import { useFilePreviewState, type FilePreviewState, type FilePreviewStore } from "@/hooks/useFilePreviewState";
+ import {
+   ApiError,
++  fetchDocumentPreview,
+   fetchFilePreviewAvailability,
+   fetchFilePreview,
+   fetchFileReferenceMetadata,
+@@ -66,6 +67,7 @@ import {
+   listSlashCommands,
+   type SearchMessageTarget,
+ } from "@/lib/api";
++import { isDocumentPreviewPath } from "@/lib/media";
+ import {
+   CLI_APPS_CHANGED_EVENT,
+   installedCliAppsFromPayload,
+@@ -1298,12 +1300,14 @@ function ThreadShellContent({
+     [activeDraftStore, chatId, client, draftKey, persistDraft, send, t, watchAttachmentDelivery, withWorkspaceScope],
+   );
+ 
+-  const loadTemporaryFilePreview = useCallback((path: string) =>
+-    client.requestMutation<FilePreviewPayload>("temporary_chat.file_preview", {
++  const loadTemporaryPreview = useCallback((action: string, path: string) =>
++    client.requestMutation<FilePreviewPayload>(action, {
+       chat_id: chatId, path,
+     }).catch((error: unknown) => {
+       if (error instanceof Error && "status" in error && typeof error.status === "number") {
+-        throw new ApiError(error.status, error.message);
++        const code = "code" in error && typeof error.code === "string" ? error.code : undefined;
++        const downloadUrl = "downloadUrl" in error && typeof error.downloadUrl === "string" ? error.downloadUrl : null;
++        throw new ApiError(error.status, error.message, code, downloadUrl);
+       }
+       throw error;
+     }), [client, chatId]);
+@@ -1365,8 +1369,15 @@ function ThreadShellContent({
+   }, [chatId, client, getToken, previewSessionKey, temporary]);
+   const loadFilePreview = useCallback((path: string) => {
+     if (!previewSessionKey) return Promise.reject(new Error("No active session"));
+-    return temporary ? loadTemporaryFilePreview(path) : fetchFilePreview(getToken(), previewSessionKey, path);
+-  }, [previewSessionKey, temporary, loadTemporaryFilePreview, getToken]);
++    if (isDocumentPreviewPath(path)) {
++      return temporary
++        ? loadTemporaryPreview("temporary_chat.document_preview", path)
++        : fetchDocumentPreview(getToken(), previewSessionKey, path);
++    }
++    return temporary
++      ? loadTemporaryPreview("temporary_chat.file_preview", path)
++      : fetchFilePreview(getToken(), previewSessionKey, path);
++  }, [previewSessionKey, temporary, loadTemporaryPreview, getToken]);
+   const filePreviews = useMemo(() => createFilePreviewResource(loadFilePreview), [loadFilePreview]);
+   const fileActions = useMemo(() => ({
+     resolveMetadata: resolveFileMetadata,
+diff --git a/webui/src/i18n/locales/en/common.json b/webui/src/i18n/locales/en/common.json
+index d0dcb672c..c5e4a7026 100644
+--- a/webui/src/i18n/locales/en/common.json
++++ b/webui/src/i18n/locales/en/common.json
+@@ -2434,7 +2434,17 @@
+     "failed": "Could not preview this file.",
+     "routeMissing": "File preview needs the latest gateway. Restart nanobot gateway and try again.",
+     "resize": "Resize file preview",
+-    "truncated": "Preview is truncated because this file is large."
++    "truncated": "Preview is truncated because this file is large.",
++    "document": {
++      "converting": "Converting document for preview",
++      "converterMissing": "Previewing this document needs LibreOffice on the server. Install it on the host, or build the Docker image with NANOBOT_SYSTEM_TOOLS=office.",
++      "conversionFailed": "This document could not be converted for preview. Download it to open on your device.",
++      "conversionTimeout": "Document conversion timed out. Download it to open on your device.",
++      "download": "Download document",
++      "openInNewTab": "Open in new tab",
++      "viewerAria": "Document preview",
++      "open": "Preview {{name}}"
++    }
+   },
+   "code": {
+     "fallbackLanguage": "code",
+diff --git a/webui/src/i18n/locales/es/common.json b/webui/src/i18n/locales/es/common.json
+index 0bd0fbb86..02e1fefec 100644
+--- a/webui/src/i18n/locales/es/common.json
++++ b/webui/src/i18n/locales/es/common.json
+@@ -2434,7 +2434,17 @@
+     "failed": "No se pudo previsualizar este archivo.",
+     "routeMissing": "La vista previa necesita el gateway más reciente. Reinicia nanobot gateway e inténtalo de nuevo.",
+     "resize": "Cambiar el tamaño de la vista previa",
+-    "truncated": "La vista previa está truncada porque el archivo es grande."
++    "truncated": "La vista previa está truncada porque el archivo es grande.",
++    "document": {
++      "converting": "Convirtiendo el documento para la vista previa",
++      "converterMissing": "La vista previa de este documento necesita LibreOffice en el servidor. Instálalo en el equipo o crea la imagen de Docker con NANOBOT_SYSTEM_TOOLS=office.",
++      "conversionFailed": "No se pudo convertir este documento para la vista previa. Descárgalo para abrirlo en tu dispositivo.",
++      "conversionTimeout": "La conversión del documento agotó el tiempo. Descárgalo para abrirlo en tu dispositivo.",
++      "download": "Descargar documento",
++      "openInNewTab": "Abrir en una pestaña nueva",
++      "viewerAria": "Vista previa del documento",
++      "open": "Vista previa de {{name}}"
++    }
+   },
+   "code": {
+     "fallbackLanguage": "código",
+diff --git a/webui/src/i18n/locales/fr/common.json b/webui/src/i18n/locales/fr/common.json
+index 09714106e..23ee95b75 100644
+--- a/webui/src/i18n/locales/fr/common.json
++++ b/webui/src/i18n/locales/fr/common.json
+@@ -2434,7 +2434,17 @@
+     "failed": "Impossible de prévisualiser ce fichier.",
+     "routeMissing": "L’aperçu du fichier nécessite le dernier gateway. Redémarrez nanobot gateway puis réessayez.",
+     "resize": "Redimensionner l’aperçu du fichier",
+-    "truncated": "L’aperçu est tronqué car le fichier est volumineux."
++    "truncated": "L’aperçu est tronqué car le fichier est volumineux.",
++    "document": {
++      "converting": "Conversion du document pour l’aperçu",
++      "converterMissing": "L’aperçu de ce document nécessite LibreOffice sur le serveur. Installez-le sur l’hôte ou créez l’image Docker avec NANOBOT_SYSTEM_TOOLS=office.",
++      "conversionFailed": "Ce document n’a pas pu être converti pour l’aperçu. Téléchargez-le pour l’ouvrir sur votre appareil.",
++      "conversionTimeout": "La conversion du document a expiré. Téléchargez-le pour l’ouvrir sur votre appareil.",
++      "download": "Télécharger le document",
++      "openInNewTab": "Ouvrir dans un nouvel onglet",
++      "viewerAria": "Aperçu du document",
++      "open": "Aperçu de {{name}}"
++    }
+   },
+   "code": {
+     "fallbackLanguage": "code",
+diff --git a/webui/src/i18n/locales/he/common.json b/webui/src/i18n/locales/he/common.json
+index 07a76115c..f4355b332 100644
+--- a/webui/src/i18n/locales/he/common.json
++++ b/webui/src/i18n/locales/he/common.json
+@@ -2443,7 +2443,17 @@
+     "failed": "לא ניתן להציג תצוגה מקדימה לקובץ הזה.",
+     "routeMissing": "תצוגה מקדימה דורשת גרסה עדכנית של שער החיבור. יש להפעיל מחדש את שער החיבור של nanobot ולנסות שוב.",
+     "resize": "שינוי גודל תצוגת הקובץ",
+-    "truncated": "התצוגה מקוצרת בגלל גודל הקובץ."
++    "truncated": "התצוגה מקוצרת בגלל גודל הקובץ.",
++    "document": {
++      "converting": "ממיר את המסמך לתצוגה מקדימה",
++      "converterMissing": "התצוגה המקדימה של מסמך זה דורשת LibreOffice בשרת. התקינו אותו במארח או בנו את תמונת Docker עם NANOBOT_SYSTEM_TOOLS=office.",
++      "conversionFailed": "לא ניתן להמיר את המסמך הזה לתצוגה מקדימה. הורידו אותו כדי לפתוח במכשיר שלכם.",
++      "conversionTimeout": "המרת המסמך חרגה מהזמן שהוקצב. הורידו אותו כדי לפתוח במכשיר שלכם.",
++      "download": "הורדת המסמך",
++      "openInNewTab": "פתיחה בכרטיסייה חדשה",
++      "viewerAria": "תצוגה מקדימה של המסמך",
++      "open": "תצוגה מקדימה של {{name}}"
++    }
+   },
+   "code": {
+     "fallbackLanguage": "קוד",
+diff --git a/webui/src/i18n/locales/id/common.json b/webui/src/i18n/locales/id/common.json
+index eb47719c8..ee139bc10 100644
+--- a/webui/src/i18n/locales/id/common.json
++++ b/webui/src/i18n/locales/id/common.json
+@@ -2434,7 +2434,17 @@
+     "failed": "Tidak dapat mempratinjau file ini.",
+     "routeMissing": "Pratinjau file memerlukan gateway terbaru. Mulai ulang nanobot gateway lalu coba lagi.",
+     "resize": "Ubah ukuran pratinjau file",
+-    "truncated": "Pratinjau dipotong karena file ini besar."
++    "truncated": "Pratinjau dipotong karena file ini besar.",
++    "document": {
++      "converting": "Mengonversi dokumen untuk pratinjau",
++      "converterMissing": "Pratinjau dokumen ini memerlukan LibreOffice di server. Instal di host, atau buat image Docker dengan NANOBOT_SYSTEM_TOOLS=office.",
++      "conversionFailed": "Dokumen ini tidak dapat dikonversi untuk pratinjau. Unduh untuk membukanya di perangkat Anda.",
++      "conversionTimeout": "Konversi dokumen habis waktu. Unduh untuk membukanya di perangkat Anda.",
++      "download": "Unduh dokumen",
++      "openInNewTab": "Buka di tab baru",
++      "viewerAria": "Pratinjau dokumen",
++      "open": "Pratinjau {{name}}"
++    }
+   },
+   "code": {
+     "fallbackLanguage": "kode",
+diff --git a/webui/src/i18n/locales/ja/common.json b/webui/src/i18n/locales/ja/common.json
+index 3e0905c2b..0d42fd1dd 100644
+--- a/webui/src/i18n/locales/ja/common.json
++++ b/webui/src/i18n/locales/ja/common.json
+@@ -2434,7 +2434,17 @@
+     "failed": "このファイルをプレビューできませんでした。",
+     "routeMissing": "ファイルプレビューには最新の gateway が必要です。nanobot gateway を再起動してから再試行してください。",
+     "resize": "ファイルプレビューの幅を変更",
+-    "truncated": "ファイルが大きいため、プレビューは途中まで表示されています。"
++    "truncated": "ファイルが大きいため、プレビューは途中まで表示されています。",
++    "document": {
++      "converting": "プレビュー用にドキュメントを変換しています",
++      "converterMissing": "このドキュメントのプレビューにはサーバーに LibreOffice が必要です。ホストにインストールするか、NANOBOT_SYSTEM_TOOLS=office を指定して Docker イメージをビルドしてください。",
++      "conversionFailed": "このドキュメントをプレビュー用に変換できませんでした。ダウンロードしてお使いの端末で開いてください。",
++      "conversionTimeout": "ドキュメントの変換がタイムアウトしました。ダウンロードしてお使いの端末で開いてください。",
++      "download": "ドキュメントをダウンロード",
++      "openInNewTab": "新しいタブで開く",
++      "viewerAria": "ドキュメントのプレビュー",
++      "open": "{{name}} をプレビュー"
++    }
+   },
+   "code": {
+     "fallbackLanguage": "コード",
+diff --git a/webui/src/i18n/locales/ko/common.json b/webui/src/i18n/locales/ko/common.json
+index 2f3b4d9e3..91616462d 100644
+--- a/webui/src/i18n/locales/ko/common.json
++++ b/webui/src/i18n/locales/ko/common.json
+@@ -2434,7 +2434,17 @@
+     "failed": "이 파일을 미리 볼 수 없습니다.",
+     "routeMissing": "파일 미리보기에는 최신 gateway가 필요합니다. nanobot gateway를 다시 시작한 뒤 다시 시도하세요.",
+     "resize": "파일 미리보기 크기 조절",
+-    "truncated": "파일이 커서 미리보기가 잘렸습니다."
++    "truncated": "파일이 커서 미리보기가 잘렸습니다.",
++    "document": {
++      "converting": "미리보기를 위해 문서 변환 중",
++      "converterMissing": "이 문서의 미리보기에는 서버에 LibreOffice가 필요합니다. 호스트에 설치하거나 NANOBOT_SYSTEM_TOOLS=office로 Docker 이미지를 빌드하세요.",
++      "conversionFailed": "이 문서를 미리보기용으로 변환할 수 없습니다. 다운로드하여 기기에서 여세요.",
++      "conversionTimeout": "문서 변환 시간이 초과되었습니다. 다운로드하여 기기에서 여세요.",
++      "download": "문서 다운로드",
++      "openInNewTab": "새 탭에서 열기",
++      "viewerAria": "문서 미리보기",
++      "open": "{{name}} 미리보기"
++    }
+   },
+   "code": {
+     "fallbackLanguage": "코드",
+diff --git a/webui/src/i18n/locales/pt-BR/common.json b/webui/src/i18n/locales/pt-BR/common.json
+index 314965452..f5cadc542 100644
+--- a/webui/src/i18n/locales/pt-BR/common.json
++++ b/webui/src/i18n/locales/pt-BR/common.json
+@@ -2434,7 +2434,17 @@
+     "failed": "Não foi possível pré-visualizar este arquivo.",
+     "routeMissing": "A pré-visualização de arquivo precisa do gateway mais recente. Reinicie o nanobot gateway e tente novamente.",
+     "resize": "Redimensionar pré-visualização de arquivo",
+-    "truncated": "A pré-visualização foi truncada porque este arquivo é grande."
++    "truncated": "A pré-visualização foi truncada porque este arquivo é grande.",
++    "document": {
++      "converting": "Convertendo o documento para pré-visualização",
++      "converterMissing": "A pré-visualização deste documento precisa do LibreOffice no servidor. Instale-o no host ou crie a imagem Docker com NANOBOT_SYSTEM_TOOLS=office.",
++      "conversionFailed": "Não foi possível converter este documento para pré-visualização. Baixe-o para abrir no seu dispositivo.",
++      "conversionTimeout": "A conversão do documento esgotou o tempo. Baixe-o para abrir no seu dispositivo.",
++      "download": "Baixar documento",
++      "openInNewTab": "Abrir em nova aba",
++      "viewerAria": "Pré-visualização do documento",
++      "open": "Pré-visualizar {{name}}"
++    }
+   },
+   "code": {
+     "fallbackLanguage": "código",
+diff --git a/webui/src/i18n/locales/ru/common.json b/webui/src/i18n/locales/ru/common.json
+index d055178bb..473e30696 100644
+--- a/webui/src/i18n/locales/ru/common.json
++++ b/webui/src/i18n/locales/ru/common.json
+@@ -2452,7 +2452,17 @@
+     "failed": "Не удалось просмотреть этот файл.",
+     "routeMissing": "Для предпросмотра файла требуется последняя версия gateway. Перезапустите nanobot gateway и повторите попытку.",
+     "resize": "Изменить размер предпросмотра",
+-    "truncated": "Содержимое предпросмотра обрезано из-за большого размера файла."
++    "truncated": "Содержимое предпросмотра обрезано из-за большого размера файла.",
++    "document": {
++      "converting": "Преобразование документа для предпросмотра",
++      "converterMissing": "Для предпросмотра этого документа нужен LibreOffice на сервере. Установите его на хосте или соберите образ Docker с NANOBOT_SYSTEM_TOOLS=office.",
++      "conversionFailed": "Не удалось преобразовать документ для предпросмотра. Скачайте его, чтобы открыть на своём устройстве.",
++      "conversionTimeout": "Время преобразования документа истекло. Скачайте его, чтобы открыть на своём устройстве.",
++      "download": "Скачать документ",
++      "openInNewTab": "Открыть в новой вкладке",
++      "viewerAria": "Предпросмотр документа",
++      "open": "Предпросмотр {{name}}"
++    }
+   },
+   "code": {
+     "fallbackLanguage": "код",
+diff --git a/webui/src/i18n/locales/vi/common.json b/webui/src/i18n/locales/vi/common.json
+index 64a9c0e05..7d5ed5105 100644
+--- a/webui/src/i18n/locales/vi/common.json
++++ b/webui/src/i18n/locales/vi/common.json
+@@ -2434,7 +2434,17 @@
+     "failed": "Không thể xem trước tệp này.",
+     "routeMissing": "Xem trước tệp cần gateway mới nhất. Hãy khởi động lại nanobot gateway rồi thử lại.",
+     "resize": "Đổi kích thước bản xem trước tệp",
+-    "truncated": "Bản xem trước bị cắt vì tệp này lớn."
++    "truncated": "Bản xem trước bị cắt vì tệp này lớn.",
++    "document": {
++      "converting": "Đang chuyển đổi tài liệu để xem trước",
++      "converterMissing": "Bản xem trước tài liệu này cần LibreOffice trên máy chủ. Hãy cài đặt trên host hoặc tạo image Docker với NANOBOT_SYSTEM_TOOLS=office.",
++      "conversionFailed": "Không thể chuyển đổi tài liệu này để xem trước. Hãy tải xuống để mở trên thiết bị của bạn.",
++      "conversionTimeout": "Chuyển đổi tài liệu đã hết thời gian. Hãy tải xuống để mở trên thiết bị của bạn.",
++      "download": "Tải tài liệu xuống",
++      "openInNewTab": "Mở trong tab mới",
++      "viewerAria": "Bản xem trước tài liệu",
++      "open": "Xem trước {{name}}"
++    }
+   },
+   "code": {
+     "fallbackLanguage": "mã",
+diff --git a/webui/src/i18n/locales/zh-CN/common.json b/webui/src/i18n/locales/zh-CN/common.json
+index d2d1b4718..e3a6a9d2a 100644
+--- a/webui/src/i18n/locales/zh-CN/common.json
++++ b/webui/src/i18n/locales/zh-CN/common.json
+@@ -2434,7 +2434,17 @@
+     "failed": "无法预览这个文件。",
+     "routeMissing": "文件预览需要最新的网关。请重启 nanobot gateway 后再试。",
+     "resize": "调整文件预览宽度",
+-    "truncated": "文件较大，当前只显示前半部分预览。"
++    "truncated": "文件较大，当前只显示前半部分预览。",
++    "document": {
++      "converting": "正在转换文档以便预览",
++      "converterMissing": "预览此文档需要服务器上安装 LibreOffice。请在主机上安装，或使用 NANOBOT_SYSTEM_TOOLS=office 构建 Docker 镜像。",
++      "conversionFailed": "无法转换此文档以进行预览。请下载后在您的设备上打开。",
++      "conversionTimeout": "文档转换超时。请下载后在您的设备上打开。",
++      "download": "下载文档",
++      "openInNewTab": "在新标签页中打开",
++      "viewerAria": "文档预览",
++      "open": "预览 {{name}}"
++    }
+   },
+   "code": {
+     "fallbackLanguage": "代码",
+diff --git a/webui/src/i18n/locales/zh-TW/common.json b/webui/src/i18n/locales/zh-TW/common.json
+index 58ac89487..f2ebd521b 100644
+--- a/webui/src/i18n/locales/zh-TW/common.json
++++ b/webui/src/i18n/locales/zh-TW/common.json
+@@ -2434,7 +2434,17 @@
+     "failed": "無法預覽這個檔案。",
+     "routeMissing": "檔案預覽需要最新版本的閘道。請重新啟動 nanobot 閘道後再試一次。",
+     "resize": "調整檔案預覽寬度",
+-    "truncated": "檔案較大，因此預覽內容已截斷。"
++    "truncated": "檔案較大，因此預覽內容已截斷。",
++    "document": {
++      "converting": "正在轉換文件以便預覽",
++      "converterMissing": "預覽此文件需要伺服器上安裝 LibreOffice。請在主機上安裝，或使用 NANOBOT_SYSTEM_TOOLS=office 建置 Docker 映像。",
++      "conversionFailed": "無法轉換此文件以進行預覽。請下載後在您的裝置上開啟。",
++      "conversionTimeout": "文件轉換逾時。請下載後在您的裝置上開啟。",
++      "download": "下載文件",
++      "openInNewTab": "在新分頁中開啟",
++      "viewerAria": "文件預覽",
++      "open": "預覽 {{name}}"
++    }
+   },
+   "code": {
+     "fallbackLanguage": "程式碼",
+diff --git a/webui/src/lib/api.ts b/webui/src/lib/api.ts
+index 25d07e82e..3009b2ee5 100644
+--- a/webui/src/lib/api.ts
++++ b/webui/src/lib/api.ts
+@@ -82,9 +82,13 @@ function isSlashCommandLifecycle(value: unknown): value is SlashCommandLifecycle
+ }
+ export class ApiError extends Error {
+   status: number;
+-  constructor(status: number, message: string) {
++  code?: string;
++  downloadUrl?: string | null;
++  constructor(status: number, message: string, code?: string, downloadUrl?: string | null) {
+     super(message);
+     this.status = status;
++    this.code = code;
++    this.downloadUrl = downloadUrl;
+     this.name = "ApiError";
+   }
+ }
+@@ -123,18 +127,24 @@ async function request<T>(
+   if (!res.ok) {
+     const text = typeof res.text === "function" ? (await res.text()).trim() : "";
+     let message = text;
++    let code: string | undefined;
++    let downloadUrl: string | null | undefined;
+     if (text.startsWith("{")) {
+       try {
+         const payload: unknown = JSON.parse(text);
+         if (payload && typeof payload === "object") {
+           const error = (payload as { error?: unknown }).error;
+           if (typeof error === "string" && error.trim()) message = error.trim();
++          const errorCode = (payload as { code?: unknown }).code;
++          if (typeof errorCode === "string" && errorCode.trim()) code = errorCode.trim();
++          const download = (payload as { download_url?: unknown }).download_url;
++          if (typeof download === "string" && download.trim()) downloadUrl = download.trim();
+         }
+       } catch {
+         // Preserve non-JSON error bodies exactly as returned by the gateway.
+       }
+     }
+-    throw new ApiError(res.status, message || `HTTP ${res.status}`);
++    throw new ApiError(res.status, message || `HTTP ${res.status}`, code, downloadUrl);
+   }
+   const contentType = res.headers?.get?.("content-type") ?? "";
+   if (contentType && !contentType.toLowerCase().includes("application/json")) {
+@@ -661,6 +671,24 @@ export async function fetchFilePreview(
+   return request(`${base}/api/sessions/${encodeURIComponent(key)}/file-preview?${query}`, token, { cache: "no-store" });
+ }
+ 
++// LibreOffice conversion may run up to 60s server-side; allow headroom beyond it.
++const DOCUMENT_PREVIEW_TIMEOUT_MS = 70_000;
++
++export async function fetchDocumentPreview(
++  token: string,
++  key: string,
++  path: string,
++  base: string = "",
++): Promise<FilePreviewPayload> {
++  const query = new URLSearchParams({ path });
++  return request(
++    `${base}/api/sessions/${encodeURIComponent(key)}/document-preview?${query}`,
++    token,
++    { cache: "no-store" },
++    DOCUMENT_PREVIEW_TIMEOUT_MS,
++  );
++}
++
+ export async function fetchFileReferenceMetadata(
+   token: string,
+   key: string,
+diff --git a/webui/src/lib/file-preview-resource.ts b/webui/src/lib/file-preview-resource.ts
+index 16e9c5d1c..0a70764d7 100644
+--- a/webui/src/lib/file-preview-resource.ts
++++ b/webui/src/lib/file-preview-resource.ts
+@@ -34,7 +34,7 @@ export function createFilePreviewResource(fetchPreview: (path: string) => Promis
+         entry.payload = payload;
+         entry.pending = undefined;
+         entry.loadedAt = Date.now();
+-        entry.bytes = 2 * (payload.kind === "image" ? payload.data_url.length : payload.content.length);
++        entry.bytes = 2 * (payload.kind === "image" || payload.kind === "pdf" ? payload.data_url.length : payload.content.length);
+         let total = [...entries.values()].reduce((sum, item) => sum + item.bytes, 0);
+         for (const [key, item] of entries) {
+           if (total <= MAX_BYTES) break;
+diff --git a/webui/src/lib/media.ts b/webui/src/lib/media.ts
+index a329e30cf..78b8514f4 100644
+--- a/webui/src/lib/media.ts
++++ b/webui/src/lib/media.ts
+@@ -51,6 +51,41 @@ export function inferMediaKind(media: { url?: string; name?: string }): UIMediaK
+   return explicitMediaKind(media) ?? "file";
+ }
+ 
++const DOCUMENT_PREVIEW_EXTENSIONS = new Set([
++  ".pdf", ".doc", ".docx", ".odt", ".rtf",
++  ".xls", ".xlsx", ".ods", ".ppt", ".pptx", ".odp",
++]);
++
++/** Decode the filename from a signed /api/media reference without verifying it.
++ * The payload is signed, not encrypted; the gateway rechecks it before serving. */
++export function mediaReferenceName(url: string): string | null {
++  const match = /^\/api\/media\/[A-Za-z0-9_-]+\/([A-Za-z0-9_-]+)/.exec(url.split(/[?#]/, 1)[0]);
++  if (!match) return null;
++  try {
++    const binary = atob(match[1].replace(/-/g, "+").replace(/_/g, "/"));
++    const decoded = decodeURIComponent(
++      Array.from(binary, (char) => `%${char.charCodeAt(0).toString(16).padStart(2, "0")}`).join(""),
++    );
++    const reference: unknown = decoded.startsWith("\0") ? JSON.parse(decoded.slice(1))[1] : decoded;
++    if (typeof reference !== "string") return null;
++    return reference.split(/[\\/]/).pop() || reference;
++  } catch {
++    return null;
++  }
++}
++
++/** PDF and Office documents render through the guarded document preview endpoint. */
++export function isDocumentPreviewPath(value: string): boolean {
++  return DOCUMENT_PREVIEW_EXTENSIONS.has(extensionOf(mediaReferenceName(value) ?? value));
++}
++
++/** Distinguish native PDF passthrough from Office documents that need conversion. */
++export function documentPreviewKind(value: string): "pdf" | "office" | null {
++  const ext = extensionOf(mediaReferenceName(value) ?? value);
++  if (!DOCUMENT_PREVIEW_EXTENSIONS.has(ext)) return null;
++  return ext === ".pdf" ? "pdf" : "office";
++}
++
+ export function toMediaAttachment(media: {
+   url?: string;
+   name?: string;
+diff --git a/webui/src/lib/nanobot-client.ts b/webui/src/lib/nanobot-client.ts
+index 293fc91e5..1776b2c8d 100644
+--- a/webui/src/lib/nanobot-client.ts
++++ b/webui/src/lib/nanobot-client.ts
+@@ -168,10 +168,14 @@ interface PendingWebUIRequest extends PendingRequest<unknown> {
+ 
+ class WebUIMutationError extends Error {
+   status: number;
++  code?: string;
++  downloadUrl?: string | null;
+ 
+-  constructor(status: number, message: string) {
++  constructor(status: number, message: string, code?: string, downloadUrl?: string | null) {
+     super(message);
+     this.status = status;
++    this.code = code;
++    this.downloadUrl = downloadUrl;
+     this.name = "WebUIMutationError";
+   }
+ }
+@@ -1130,7 +1134,9 @@ export class NanobotClient {
+           ? parsed.error.status
+           : 500;
+         const message = parsed.error?.message || "WebUI mutation failed";
+-        pending.reject(new WebUIMutationError(status, message));
++        pending.reject(new WebUIMutationError(
++          status, message, parsed.error?.code, parsed.error?.download_url ?? null,
++        ));
+       }
+       return;
+     }
+diff --git a/webui/src/lib/types.ts b/webui/src/lib/types.ts
+index 34be96d12..45f13db5e 100644
+--- a/webui/src/lib/types.ts
++++ b/webui/src/lib/types.ts
+@@ -1794,7 +1794,7 @@ export type InboundEvent =
+       event: "webui_response";
+       request_id: string;
+       ok: false;
+-      error: { status: number; message: string };
++      error: { status: number; message: string; code?: string; download_url?: string };
+     }
+   | {
+       event: "error";
+@@ -1914,6 +1914,7 @@ interface FilePreviewMetadata {
+ export type FilePreviewPayload = FilePreviewMetadata & (
+   | { kind?: "text"; language: string; content: string; truncated: boolean }
+   | { kind: "image"; mime_type: string; data_url: string }
++  | { kind: "pdf"; mime_type: string; data_url: string; download_url?: string | null }
+ );
+ 
+ export type Outbound =
+diff --git a/webui/src/tests/file-preview-document.test.tsx b/webui/src/tests/file-preview-document.test.tsx
+new file mode 100644
+index 000000000..59061cda1
+--- /dev/null
++++ b/webui/src/tests/file-preview-document.test.tsx
+@@ -0,0 +1,131 @@
++import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
++import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
++
++import { AttachmentTile } from "@/components/AttachmentTile";
++import { FilePreviewPanel } from "@/components/FilePreviewPanel";
++import { preloadMarkdownText } from "@/components/MarkdownText";
++import { setAppLanguage } from "@/i18n";
++import { ApiError } from "@/lib/api";
++import type { FilePreviewPayload } from "@/lib/types";
++
++vi.mock("@/components/CodeBlock", () => ({
++  CodeBlock: vi.fn(({ code }: { code: string }) => <pre data-testid="mock-code-block">{code}</pre>),
++}));
++
++const PDF_DATA_URL = `data:application/pdf;base64,${btoa("%PDF-1.4 inline")}`;
++
++function pdfPayload(overrides: Partial<Extract<FilePreviewPayload, { kind: "pdf" }>> = {}): FilePreviewPayload {
++  return {
++    kind: "pdf",
++    path: "/workspace/report.pdf",
++    display_path: "report.pdf",
++    project_path: "/workspace",
++    size: 16,
++    mime_type: "application/pdf",
++    data_url: PDF_DATA_URL,
++    download_url: "/api/media/sig/report",
++    ...overrides,
++  };
++}
++
++describe("document preview", () => {
++  beforeAll(preloadMarkdownText);
++
++  beforeEach(async () => {
++    cleanup();
++    await setAppLanguage("en");
++    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:pdf-test") });
++    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
++  });
++  afterEach(cleanup);
++
++  it("opens PDF inline with download and open-in-new-tab actions", async () => {
++    const loadPreview = vi.fn().mockResolvedValue(pdfPayload());
++    render(<FilePreviewPanel sessionKey="websocket:a" path="report.pdf" token="test" loadPreview={loadPreview} />);
++
++    const frame = await screen.findByTitle("Document preview");
++    expect(frame.tagName).toBe("IFRAME");
++    expect(frame).toHaveAttribute("src", "blob:pdf-test");
++    expect(URL.createObjectURL).toHaveBeenCalled();
++
++    const download = screen.getByRole("link", { name: "Download report.pdf" });
++    expect(download).toHaveAttribute("href", "/api/media/sig/report");
++    expect(download).toHaveAttribute("download", "report.pdf");
++    const openTab = screen.getByRole("link", { name: "Open in new tab" });
++    expect(openTab).toHaveAttribute("href", "blob:pdf-test");
++    expect(openTab).toHaveAttribute("target", "_blank");
++    expect(screen.queryByTestId("mock-code-block")).not.toBeInTheDocument();
++  });
++
++  it("shows a converting state for Office documents, then the viewer", async () => {
++    let resolve!: (payload: FilePreviewPayload) => void;
++    const loadPreview = vi.fn(() => new Promise<FilePreviewPayload>((r) => { resolve = r; }));
++    render(<FilePreviewPanel sessionKey="websocket:a" path="report.docx" token="test" loadPreview={loadPreview} />);
++
++    expect(await screen.findByRole("status")).toHaveAccessibleName("Converting document for preview");
++    expect(screen.queryByTitle("Document preview")).not.toBeInTheDocument();
++
++    await act(async () => resolve(pdfPayload({ path: "/workspace/report.docx", display_path: "report.docx" })));
++    expect(await screen.findByTitle("Document preview")).toHaveAttribute("src", "blob:pdf-test");
++  });
++
++  it("shows the converter-missing message with a download action", async () => {
++    const loadPreview = vi.fn().mockRejectedValue(
++      new ApiError(501, "LibreOffice is required to preview this document", "office_converter_missing", "/api/media/sig/report"),
++    );
++    render(<FilePreviewPanel sessionKey="websocket:a" path="report.docx" token="test" loadPreview={loadPreview} />);
++
++    expect(await screen.findByText(
++      "Previewing this document needs LibreOffice on the server. Install it on the host, or build the Docker image with NANOBOT_SYSTEM_TOOLS=office.",
++    )).toBeInTheDocument();
++    const download = screen.getByRole("link", { name: "Download document" });
++    expect(download).toHaveAttribute("href", "/api/media/sig/report");
++    expect(screen.queryByTitle("Document preview")).not.toBeInTheDocument();
++  });
++
++  it("shows conversion failure and timeout messages with download", async () => {
++    const failed = vi.fn().mockRejectedValue(
++      new ApiError(422, "document conversion failed", "office_conversion_failed", "/api/media/sig/report"),
++    );
++    const view = render(<FilePreviewPanel sessionKey="websocket:a" path="report.docx" token="test" loadPreview={failed} />);
++    expect(await screen.findByText(
++      "This document could not be converted for preview. Download it to open on your device.",
++    )).toBeInTheDocument();
++    expect(screen.getByRole("link", { name: "Download document" })).toHaveAttribute("href", "/api/media/sig/report");
++
++    const timedOut = vi.fn().mockRejectedValue(
++      new ApiError(504, "document conversion timed out", "office_conversion_timeout", "/api/media/sig/report"),
++    );
++    view.rerender(<FilePreviewPanel sessionKey="websocket:a" path="report.docx" token="test" loadPreview={timedOut} />);
++    expect(await screen.findByText(
++      "Document conversion timed out. Download it to open on your device.",
++    )).toBeInTheDocument();
++  });
++
++  it("opens a document attachment through the preview callback", async () => {
++    const onOpenFilePreview = vi.fn();
++    render(
++      <AttachmentTile
++        attachment={{ kind: "file", name: "report.docx", url: "/api/media/sig/report", referenceId: "ref-1" }}
++        onOpenFilePreview={onOpenFilePreview}
++      />,
++    );
++    fireEvent.click(await screen.findByRole("button", { name: "Preview report.docx" }));
++    expect(onOpenFilePreview).toHaveBeenCalledWith("/api/media/sig/report");
++    // The download action remains available beside the open action.
++    expect(screen.getByRole("link", { name: "Download report.docx" })).toHaveAttribute("href", "/api/media/sig/report");
++  });
++
++  it("keeps non-document attachments on the details popover without an open action", async () => {
++    const onOpenFilePreview = vi.fn();
++    render(
++      <AttachmentTile
++        attachment={{ kind: "file", name: "archive.zip", url: "/api/media/sig/archive", referenceId: "ref-2" }}
++        onOpenFilePreview={onOpenFilePreview}
++      />,
++    );
++    expect(screen.queryByRole("button", { name: "Preview archive.zip" })).not.toBeInTheDocument();
++    fireEvent.click(screen.getByRole("button", { name: "archive.zip" }));
++    expect(onOpenFilePreview).not.toHaveBeenCalled();
++  });
++});

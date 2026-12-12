@@ -1,0 +1,66 @@
+From e0723885bf92232f3598f55409b46ab62c877376 Mon Sep 17 00:00:00 2001
+From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 18:23:19 +0200
+Subject: [PATCH 2/2] feat(docker): add office system tools group
+
+Installs headless LibreOffice Writer, Calc and Impress with fonts that
+cover Latin, Cyrillic and Greek, for document conversion.
+---
+ docs/deployment.md             | 20 ++++++++++++++++++++
+ scripts/docker_system_tools.sh | 12 ++++++++++++
+ 2 files changed, 32 insertions(+)
+
+diff --git a/docs/deployment.md b/docs/deployment.md
+index 8a5867e5a..1978f4882 100644
+--- a/docs/deployment.md
++++ b/docs/deployment.md
+@@ -74,6 +74,26 @@ NANOBOT_SYSTEM_TOOLS=<group>,<group> docker compose build
+ 
+ | Group | Installs | Use it for |
+ | --- | --- | --- |
++| `office` | LibreOffice Writer, Calc, Impress (headless) and common fonts | converting documents to PDF/DOCX/ODT, rendering spreadsheets and slides |
++
++<details>
++<summary>Converting documents with the <code>office</code> group</summary>
++
++`soffice` converts headless as UID `1000`, with no display:
++
++```bash
++soffice --headless --convert-to pdf --outdir out/ file.docx
++soffice --headless --convert-to pdf --outdir out/ book.xlsx slides.pptx
++soffice --headless --convert-to odt --outdir out/ file.docx   # DOCX -> ODT
++soffice --headless --convert-to docx --outdir out/ file.odt   # ODT -> DOCX
++```
++
++- **Writable HOME:** LibreOffice keeps its user profile under `$HOME`, which must be writable by UID `1000`; the image sets `HOME=/home/nanobot`.
++- **Concurrent conversions:** give each process its own profile with `-env:UserInstallation=file:///tmp/lo-$$`, otherwise conversions can block or fail.
++- **Fonts:** Latin, Cyrillic and Greek render out of the box. For Chinese, Japanese or Korean, add `fonts-noto-cjk` to the `office` branch of `scripts/docker_system_tools.sh` and rebuild.
++- **Image size:** about 600 MB larger.
++
++</details>
+ 
+ - **Remote access tip:** For a remote server, either restrict port `8765` with a firewall or connect over an SSH tunnel (`ssh -L 8765:127.0.0.1:8765 user@HOST`) and open `http://127.0.0.1:8765` locally.
+ 
+diff --git a/scripts/docker_system_tools.sh b/scripts/docker_system_tools.sh
+index 16d81dcf3..0bef4cafc 100644
+--- a/scripts/docker_system_tools.sh
++++ b/scripts/docker_system_tools.sh
+@@ -46,6 +46,18 @@ install_node() {
+ 
+ for tool in $TOOLS; do
+     case "$tool" in
++        office)
++            # The -nogui variants keep X11/GTK out of the image; no Java is
++            # installed. Carlito/Caladea are metric-compatible with Calibri/Cambria.
++            apt_install \
++                libreoffice-writer-nogui \
++                libreoffice-calc-nogui \
++                libreoffice-impress-nogui \
++                fonts-dejavu-core \
++                fonts-liberation2 \
++                fonts-crosextra-carlito \
++                fonts-crosextra-caladea
++            ;;
+         *)
+             echo "Unknown NANOBOT_SYSTEM_TOOLS entry: $tool" >&2
+             exit 1

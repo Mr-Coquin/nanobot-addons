@@ -1,0 +1,1654 @@
+From bef8f87bb9540ce050636f373e4d9d48ade00da9 Mon Sep 17 00:00:00 2001
+From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 22:08:14 +0200
+Subject: [PATCH 2/5] feat(webui): read replies aloud
+
+Add a speaker button to finished assistant messages, read the reply
+aloud automatically after a dictated message (speech.mode voice-in) or
+always, and a per-browser 'Read replies aloud' toggle next to the
+microphone. Audio is synthesized by the configured speech provider
+through an authenticated endpoint; Safari gets mp3 via ffmpeg.
+---
+ docs/configuration.md                         |  10 +
+ nanobot/audio/speech.py                       |  48 ++-
+ nanobot/webui/settings_capabilities.py        |  19 +
+ nanobot/webui/settings_routes.py              |  20 ++
+ tests/webui/test_settings_api.py              |  71 ++++
+ tests/webui/test_settings_routes.py           |  56 +++
+ webui/src/components/MessageBubble.tsx        |  79 +++++
+ .../src/components/thread/SpeechPlayback.tsx  | 183 ++++++++++
+ .../src/components/thread/ThreadComposer.tsx  |  29 +-
+ .../src/components/thread/ThreadMessages.tsx  |   3 +-
+ webui/src/components/thread/ThreadShell.tsx   |   5 +
+ .../src/components/thread/message-actions.css |   1 +
+ .../thread/speech-playback-context.ts         |  25 ++
+ webui/src/i18n/locales/en/common.json         |   9 +
+ webui/src/i18n/locales/es/common.json         |   9 +
+ webui/src/i18n/locales/fr/common.json         |   9 +
+ webui/src/i18n/locales/he/common.json         |   9 +
+ webui/src/i18n/locales/id/common.json         |   9 +
+ webui/src/i18n/locales/ja/common.json         |   9 +
+ webui/src/i18n/locales/ko/common.json         |   9 +
+ webui/src/i18n/locales/pt-BR/common.json      |   9 +
+ webui/src/i18n/locales/ru/common.json         |   9 +
+ webui/src/i18n/locales/vi/common.json         |   9 +
+ webui/src/i18n/locales/zh-CN/common.json      |   9 +
+ webui/src/i18n/locales/zh-TW/common.json      |   9 +
+ webui/src/icons/index.tsx                     |   1 +
+ webui/src/icons/svg/speaker.svg               |   1 +
+ webui/src/lib/api.ts                          |  18 +-
+ webui/src/lib/local-preferences.ts            |   4 +
+ webui/src/lib/speech-playback.ts              |  41 +++
+ webui/src/tests/speech-playback.test.tsx      | 325 ++++++++++++++++++
+ 31 files changed, 1038 insertions(+), 9 deletions(-)
+ create mode 100644 webui/src/components/thread/SpeechPlayback.tsx
+ create mode 100644 webui/src/components/thread/speech-playback-context.ts
+ create mode 100644 webui/src/icons/svg/speaker.svg
+ create mode 100644 webui/src/lib/speech-playback.ts
+ create mode 100644 webui/src/tests/speech-playback.test.tsx
+
+diff --git a/docs/configuration.md b/docs/configuration.md
+index a69944c6c..a098ad295 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -1799,6 +1799,16 @@ Speaches accepts `mp3`, `wav`, and `flac`, but not `opus` or `aac`. The default
+ 
+ Because most self-hosted servers return mp3 or wav, install `ffmpeg` to get true Telegram voice notes, or set `fallback` to `"audio"` to send a player card.
+ 
++### Voice replies in the WebUI
++
++The WebUI speaks replies with the same settings. When voice replies are enabled and the provider is configured, every finished assistant message gets a speaker action next to **Copy**: it loads the audio, then plays, pauses, and stops. Only one message plays at a time, and playback stops when you switch chats or leave the thread.
++
++Automatic playback follows `mode`: `voice-in` reads the reply only when you dictated that prompt with the composer microphone, `always` reads every reply, and `off` never reads automatically. The speaker action still works on demand in every mode. When the browser refuses autoplay, the message shows **Tap to listen** instead of failing silently.
++
++The speaker toggle beside the composer microphone, **Read replies aloud**, is stored per browser and overrides the configured mode there: on reads every reply, off reads none. Until you change it, the browser follows `mode`.
++
++Message text is cleaned and truncated with the same `maxChars` limit as channel voice notes. Safari cannot decode OGG/Opus, so the WebUI requests mp3 and the gateway transcodes with `ffmpeg` when it is on `PATH`; without `ffmpeg` the provider's original audio is returned. All voice-output controls stay hidden while voice replies are disabled or the provider is unconfigured.
++
+ If you are adding a new speech provider, see [`development.md`](./development.md#adding-a-speech-provider).
+ 
+ ## Channel Settings
+diff --git a/nanobot/audio/speech.py b/nanobot/audio/speech.py
+index ef30d18fd..a6d33cc49 100644
+--- a/nanobot/audio/speech.py
++++ b/nanobot/audio/speech.py
+@@ -145,21 +145,23 @@ def _audio_extension(data: bytes, requested_format: str) -> str:
+     return _FORMAT_EXT.get(requested_format, ".mp3")
+ 
+ 
+-async def _transcode_to_ogg(data: bytes) -> bytes | None:
+-    """Transcode to OGG/Opus with ffmpeg when it is on PATH; else None."""
++async def _transcode(
++    data: bytes, *, ext: str, codec: str, bitrate: str, sample_rate: int,
++) -> bytes | None:
++    """Transcode with ffmpeg when it is on PATH; else None."""
+     if shutil.which("ffmpeg") is None:
+         return None
+ 
+     def _run() -> bytes | None:
+         with tempfile.TemporaryDirectory(prefix="nanobot-speech-") as tmp:
+             src = Path(tmp) / "input.bin"
+-            dst = Path(tmp) / "output.ogg"
++            dst = Path(tmp) / f"output{ext}"
+             src.write_bytes(data)
+             try:
+                 result = subprocess.run(
+                     ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+-                     "-i", str(src), "-c:a", "libopus", "-b:a", "32k",
+-                     "-ac", "1", "-ar", "48000", str(dst)],
++                     "-i", str(src), "-c:a", codec, "-b:a", bitrate,
++                     "-ac", "1", "-ar", str(sample_rate), str(dst)],
+                     capture_output=True, timeout=60, check=False,
+                 )
+             except (OSError, subprocess.TimeoutExpired):
+@@ -175,6 +177,18 @@ async def _transcode_to_ogg(data: bytes) -> bytes | None:
+         return None
+ 
+ 
++async def _transcode_to_ogg(data: bytes) -> bytes | None:
++    return await _transcode(
++        data, ext=".ogg", codec="libopus", bitrate="32k", sample_rate=48000,
++    )
++
++
++async def _transcode_to_mp3(data: bytes) -> bytes | None:
++    return await _transcode(
++        data, ext=".mp3", codec="libmp3lame", bitrate="64k", sample_rate=44100,
++    )
++
++
+ async def _synthesize_audio(
+     text: str,
+     resolved: EffectiveSpeechConfig,
+@@ -256,6 +270,30 @@ async def synthesize_speech_sample(
+     return data, _EXT_MIME.get(_audio_extension(data, requested), "application/octet-stream")
+ 
+ 
++async def synthesize_speech_message(
++    text: str,
++    resolved: EffectiveSpeechConfig,
++    *,
++    prefer_mp3: bool = False,
++) -> tuple[bytes, str]:
++    """Synthesize a chat message for browser playback; return (bytes, content_type).
++
++    Raises :class:`SpeechProviderError` on failure. Safari cannot decode
++    OGG/Opus, so ``prefer_mp3`` transcodes the provider's audio when ffmpeg is
++    available and otherwise returns the original container.
++    """
++    prepared = prepare_speech_text(text, resolved.max_chars)
++    if not prepared:
++        raise SpeechProviderError("message has no speakable text")
++    data, requested = await _synthesize_audio(prepared, resolved)
++    ext = _audio_extension(data, requested)
++    if prefer_mp3 and ext != ".mp3":
++        mp3 = await _transcode_to_mp3(data)
++        if mp3 is not None:
++            data, ext = mp3, ".mp3"
++    return data, _EXT_MIME.get(ext, "application/octet-stream")
++
++
+ async def list_speech_voices(config: Config | None = None) -> list[SpeechVoice]:
+     """Return the configured provider's voice catalog, or [] on any failure."""
+     resolved = resolve_speech_config(config)
+diff --git a/nanobot/webui/settings_capabilities.py b/nanobot/webui/settings_capabilities.py
+index 60bd6e49b..56b26ee76 100644
+--- a/nanobot/webui/settings_capabilities.py
++++ b/nanobot/webui/settings_capabilities.py
+@@ -10,6 +10,7 @@ from nanobot.agent.tools.web import SEARCH_PROVIDER_OPTIONS
+ from nanobot.audio.speech import (
+     list_speech_voices,
+     resolve_speech_config,
++    synthesize_speech_message,
+     synthesize_speech_sample,
+ )
+ from nanobot.audio.speech_registry import (
+@@ -628,6 +629,24 @@ async def speech_preview_bytes(
+         raise WebUISettingsError(str(exc), status=502) from exc
+ 
+ 
++async def speech_message_bytes(
++    config: Config,
++    *,
++    text: str,
++    prefer_mp3: bool = False,
++) -> tuple[bytes, str]:
++    """Synthesize chat message text with the saved speech settings."""
++    resolved = resolve_speech_config(config)
++    if not resolved.configured:
++        raise WebUISettingsError("speech provider is not configured", status=400)
++    if not text.strip():
++        raise WebUISettingsError("text is required")
++    try:
++        return await synthesize_speech_message(text, resolved, prefer_mp3=prefer_mp3)
++    except SpeechProviderError as exc:
++        raise WebUISettingsError(str(exc), status=502) from exc
++
++
+ def network_safety_payload(config: Config) -> dict[str, Any]:
+     """Return the network-related fields embedded in the advanced DTO."""
+     return {
+diff --git a/nanobot/webui/settings_routes.py b/nanobot/webui/settings_routes.py
+index 0de6a5c1c..293b1b5ce 100644
+--- a/nanobot/webui/settings_routes.py
++++ b/nanobot/webui/settings_routes.py
+@@ -130,6 +130,7 @@ _SETTINGS_ROUTES = {
+     "/api/settings/speech/update": _SettingsRoute("capabilities", "speech-update", "settings.speech.update"),
+     "/api/settings/speech/voices": _SettingsRoute("capabilities", "speech-voices"),
+     "/api/settings/speech/preview": _SettingsRoute("capabilities", "speech-preview"),
++    "/api/settings/speech/say": _SettingsRoute("capabilities", "speech-say"),
+     "/api/settings/network-safety/update": _SettingsRoute("capabilities", "network-update", "settings.network_safety.update"),
+     "/api/settings/sandbox/check": _SettingsRoute("system", "sandbox-check", "settings.sandbox.check"),
+     "/api/settings/runtime-config/update": _SettingsRoute("system", "runtime-config-update", "settings.runtime_config.update"),
+@@ -258,6 +259,8 @@ class WebUISettingsRouter:
+             return await self._handle_mcp_oauth_status(request)
+         if path == "/api/settings/speech/preview":
+             return await self._handle_speech_preview(request)
++        if path == "/api/settings/speech/say":
++            return await self._handle_speech_say(request)
+         accept_encoding = combined_list_header(request.headers, "Accept-Encoding")
+         if path == "/api/settings":
+             token = _CURRENT_ACCEPT_ENCODING.set(accept_encoding)
+@@ -449,6 +452,23 @@ class WebUISettingsRouter:
+             data, content_type=content_type, extra_headers=[("Cache-Control", "no-store")],
+         )
+ 
++    async def _handle_speech_say(self, request: WsRequest) -> Response:
++        query = self._parse_query(request.path)
++        config = await asyncio.to_thread(self.settings.config.load)
++        try:
++            data, content_type = await capability_domain.speech_message_bytes(
++                config,
++                text=_query_first(query, "text") or "",
++                prefer_mp3=_query_first(query, "format") == "mp3",
++            )
++        except contracts.WebUISettingsError as exc:
++            return self._error_response(exc.status, exc.message)
++        except Exception:
++            return self._error_response(502, "speech synthesis failed")
++        return _http_response(
++            data, content_type=content_type, extra_headers=[("Cache-Control", "no-store")],
++        )
++
+     def _handle_settings_usage(self, request: WsRequest) -> Response:
+         details = contracts.query_first(self._parse_query(request.path), "details")
+         if details not in (None, "true", "false"):
+diff --git a/tests/webui/test_settings_api.py b/tests/webui/test_settings_api.py
+index b17e88cc8..7ae85bcd4 100644
+--- a/tests/webui/test_settings_api.py
++++ b/tests/webui/test_settings_api.py
+@@ -1733,6 +1733,77 @@ async def test_speech_voices_and_preview(
+         assert exc.value.status == 400
+ 
+ 
++@pytest.mark.asyncio
++async def test_speech_message_bytes_truncates_transcodes_and_reports_errors(
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    from nanobot.providers.speech import SpeechProviderError
++    from nanobot.webui.settings_capabilities import speech_message_bytes
++
++    with monkeypatch.context() as mp:
++        config = Config()
++        config.providers.openai.api_key = "sk-test"
++        config.speech.max_chars = 100
++        _use_config(tmp_path, mp, "speech_say", config)
++
++        with patch(
++            "nanobot.audio.speech._synthesize_audio",
++            AsyncMock(return_value=(b"OggS-message", "opus")),
++        ) as synth:
++            data, content_type = await speech_message_bytes(
++                config, text="First sentence. " + "word " * 200,
++            )
++        assert data == b"OggS-message"
++        assert content_type == "audio/ogg"
++        assert synth.await_args.args[0] == "First sentence."
++
++        # Safari cannot decode Opus, so mp3 clients get an ffmpeg transcode.
++        def fake_run(cmd, **_kwargs):
++            assert cmd[cmd.index("-c:a") + 1] == "libmp3lame"
++            Path(cmd[-1]).write_bytes(b"ID3-transcoded")
++            return SimpleNamespace(returncode=0)
++
++        mp.setattr("nanobot.audio.speech.shutil.which", lambda _: "/usr/bin/ffmpeg")
++        mp.setattr("nanobot.audio.speech.subprocess.run", fake_run)
++        with patch(
++            "nanobot.audio.speech._synthesize_audio",
++            AsyncMock(return_value=(b"OggS-message", "opus")),
++        ):
++            data, content_type = await speech_message_bytes(config, text="hi", prefer_mp3=True)
++        assert data == b"ID3-transcoded"
++        assert content_type == "audio/mpeg"
++
++        # Without ffmpeg the provider's container is returned unchanged.
++        mp.setattr("nanobot.audio.speech.shutil.which", lambda _: None)
++        with patch(
++            "nanobot.audio.speech._synthesize_audio",
++            AsyncMock(return_value=(b"OggS-message", "opus")),
++        ):
++            data, content_type = await speech_message_bytes(config, text="hi", prefer_mp3=True)
++        assert data == b"OggS-message"
++        assert content_type == "audio/ogg"
++
++        with patch(
++            "nanobot.audio.speech._synthesize_audio",
++            AsyncMock(side_effect=SpeechProviderError("boom")),
++        ):
++            with pytest.raises(WebUISettingsError) as exc:
++                await speech_message_bytes(config, text="hi")
++        assert exc.value.status == 502
++        assert "boom" in exc.value.message
++
++        with pytest.raises(WebUISettingsError) as exc:
++            await speech_message_bytes(config, text="   ")
++        assert exc.value.status == 400
++
++        empty = Config()
++        empty.speech.provider = "custom"
++        with pytest.raises(WebUISettingsError) as exc:
++            await speech_message_bytes(empty, text="hi")
++        assert exc.value.status == 400
++
++
+ def test_settings_usage_payloads_and_lazy_inclusion(
+     tmp_path: Path,
+     monkeypatch: pytest.MonkeyPatch,
+diff --git a/tests/webui/test_settings_routes.py b/tests/webui/test_settings_routes.py
+index aa977a3a5..25999a310 100644
+--- a/tests/webui/test_settings_routes.py
++++ b/tests/webui/test_settings_routes.py
+@@ -838,6 +838,62 @@ async def test_automatic_model_api_read_resolves_drafts_without_saving_or_probin
+         assert WebUISettingsRouter.is_mutation_path(route) is False
+ 
+ 
++@pytest.mark.asyncio
++async def test_speech_say_route_returns_audio_and_maps_failures(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    from nanobot.config.loader import save_config
++    from nanobot.config.schema import Config
++    from nanobot.webui.settings_contracts import WebUISettingsError
++
++    config_path = tmp_path / "config.json"
++    config = Config()
++    config.providers.openai.api_key = "sk-test"
++    save_config(config, config_path)
++    route = "/api/settings/speech/say"
++    request = SimpleNamespace(path=f"{route}?text=Hello&format=mp3", headers=Headers())
++
++    denied = await _router(authorized=False, config_path=config_path).dispatch(None, request, route)
++    assert denied is not None and denied.status_code == 401
++    assert WebUISettingsRouter.is_mutation_path(route) is False
++
++    with monkeypatch.context() as mp:
++        synth = AsyncMock(return_value=(b"ID3-audio", "audio/mpeg"))
++        mp.setattr("nanobot.webui.settings_capabilities.speech_message_bytes", synth)
++        response = await _router(config_path=config_path).dispatch(None, request, route)
++    assert response is not None and response.status_code == 200
++    assert bytes(response.body) == b"ID3-audio"
++    assert response.headers["Content-Type"] == "audio/mpeg"
++    assert response.headers["Cache-Control"] == "no-store"
++    assert synth.await_args.kwargs == {"text": "Hello", "prefer_mp3": True}
++
++    with monkeypatch.context() as mp:
++        mp.setattr(
++            "nanobot.webui.settings_capabilities.speech_message_bytes",
++            AsyncMock(side_effect=WebUISettingsError("provider down", status=502)),
++        )
++        failed = await _router(config_path=config_path).dispatch(None, request, route)
++    assert failed is not None and failed.status_code == 502
++    assert json.loads(failed.body) == {"error": "provider down"}
++
++    with monkeypatch.context() as mp:
++        mp.setattr(
++            "nanobot.webui.settings_capabilities.speech_message_bytes",
++            AsyncMock(side_effect=RuntimeError("socket closed")),
++        )
++        crashed = await _router(config_path=config_path).dispatch(None, request, route)
++    assert crashed is not None and crashed.status_code == 502
++    assert json.loads(crashed.body) == {"error": "speech synthesis failed"}
++
++    unconfigured_path = tmp_path / "unconfigured.json"
++    unconfigured_config = Config()
++    unconfigured_config.speech.provider = "custom"
++    save_config(unconfigured_config, unconfigured_path)
++    unconfigured = await _router(config_path=unconfigured_path).dispatch(None, request, route)
++    assert unconfigured is not None and unconfigured.status_code == 400
++    assert json.loads(unconfigured.body) == {"error": "speech provider is not configured"}
++
++
+ @pytest.mark.asyncio
+ async def test_config_and_provider_mutations_refresh_live_runtime_and_guard_schema(
+     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+diff --git a/webui/src/components/MessageBubble.tsx b/webui/src/components/MessageBubble.tsx
+index aee86bed2..9c7e1e46a 100644
+--- a/webui/src/components/MessageBubble.tsx
++++ b/webui/src/components/MessageBubble.tsx
+@@ -15,7 +15,11 @@ import {
+   CircleAlert,
+   EditIcon,
+   ForkArrow,
++  PauseCircle,
++  PlayCircle,
+   Quote,
++  SpeakerIcon,
++  StopIcon,
+   Wrench,
+ } from "@/icons";
+ import { useTranslation } from "react-i18next";
+@@ -36,6 +40,7 @@ import { PendingEdgeOverlay, usePendingEdgeState, type PendingEdgeState } from "
+ import { SlashCommandText } from "@/components/SlashCommandText";
+ import { DiffViewportContext } from "@/components/thread/activity/DiffViewportContext";
+ import { ReasoningRow } from "@/components/thread/activity/ReasoningRow";
++import { useSpeechPlayback } from "@/components/thread/speech-playback-context";
+ import { StreamingLabelSheen } from "@/components/ui/streaming-label-sheen";
+ import { ThreadDivider } from "@/components/thread/ThreadDivider";
+ import { ContextCompactionNotice } from "@/components/thread/ContextCompactionNotice";
+@@ -98,6 +103,78 @@ export function MessageCopyButton({ message, className }: { message: UIMessage;
+   </button></HoverHint>;
+ }
+ 
++export function MessageSpeakButton({
++  message,
++  className,
++  sheet = false,
++}: { message: UIMessage; className?: string; sheet?: boolean }) {
++  const { t } = useTranslation();
++  const speech = useSpeechPlayback();
++  if (!speech?.available) return null;
++  if (message.role !== "assistant" || message.isStreaming || message.kind || !message.content.trim()) return null;
++  const status = speech.activeId === message.id ? speech.status : "idle";
++  const label = status === "loading" ? t("message.readAloudLoading")
++    : status === "playing" ? t("message.readAloudPause")
++    : status === "paused" ? t("message.readAloudResume")
++    : status === "blocked" ? t("message.readAloudBlocked")
++    : t("message.readAloud");
++  const run = status === "playing" ? speech.pause
++    : status === "paused" || status === "blocked" ? speech.resume
++    : () => speech.speak(message);
++  const icon = status === "loading" ? <LoadingRing className="h-3.5 w-3.5" />
++    : status === "playing" ? <PauseCircle className="h-3.5 w-3.5" />
++    : status === "paused" ? <PlayCircle className="h-3.5 w-3.5" />
++    : <SpeakerIcon className="h-3.5 w-3.5" />;
++  const actionClassName = cn(
++    "icon-action relative inline-flex h-[var(--message-block-control-size)] w-[var(--message-block-action-width)] items-center justify-center rounded-control",
++    "text-muted-foreground transition-[color,transform] duration-150 hover:text-foreground motion-safe:active:scale-90",
++    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transform-none",
++    "disabled:cursor-not-allowed disabled:opacity-50",
++    status !== "idle" && "text-foreground",
++    sheet && "w-full justify-start gap-2 px-2 text-sm hover:bg-muted/70",
++    className,
++  );
++  return (
++    <>
++      <HoverHint enabled={!sheet} content={label} side="top" align="center">
++        <button type="button" data-message-speak-action data-speech-status={status}
++          onClick={run} disabled={status === "loading"} aria-label={label}
++          className={actionClassName}>
++          {icon}
++          {sheet ? label : null}
++        </button>
++      </HoverHint>
++      {status !== "idle" ? (
++        <HoverHint enabled={!sheet} content={t("message.readAloudStop")} side="top" align="center">
++          <button type="button" data-message-speech-stop onClick={speech.stop}
++            aria-label={t("message.readAloudStop")} className={actionClassName}>
++            <StopIcon className="h-3.5 w-3.5" />
++            {sheet ? t("message.readAloudStop") : null}
++          </button>
++        </HoverHint>
++      ) : null}
++    </>
++  );
++}
++
++/** Autoplay was refused, so the reply waits for an explicit tap. */
++function SpeechListenPrompt({ message }: { message: UIMessage }) {
++  const { t } = useTranslation();
++  const speech = useSpeechPlayback();
++  if (!speech || speech.activeId !== message.id || speech.status !== "blocked") return null;
++  return (
++    <button type="button" data-message-speech-blocked onClick={speech.resume}
++      className={cn(
++        "mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-muted/60 px-2.5 py-1",
++        "text-ui-label text-muted-foreground transition-colors hover:text-foreground",
++        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
++      )}>
++      <SpeakerIcon className="h-3.5 w-3.5" aria-hidden />
++      {t("message.readAloudBlocked")}
++    </button>
++  );
++}
++
+ interface MessageBlockMenuActionsProps {
+   message: UIMessage;
+   isTurnStreaming?: boolean;
+@@ -158,6 +235,7 @@ export function MessageBlockMenuActions({
+     <div className={sheet ? "flex w-full flex-col gap-1" : "flex min-w-0 flex-col items-start"}>
+       <div className={sheet ? "flex flex-col items-stretch gap-1" : "flex max-w-full items-center"}>
+         {!sheet && hasText ? <MessageCopyButton message={message} className="shrink-0" /> : null}
++        <MessageSpeakButton message={message} className={sheet ? undefined : "shrink-0"} sheet={sheet} />
+         {!sheet && fallbackSources}
+         {onEdit ? (
+           <HoverHint enabled={!sheet} content={editDisabledReason || t("message.editMessage")}>
+@@ -504,6 +582,7 @@ export function MessageBubble({
+           {media.length > 0 ? <MessageMedia media={media} align="left" /> : null}
+         </InlineImageProvider>
+       )}
++      <SpeechListenPrompt message={message} />
+     </div>
+   );
+ }
+diff --git a/webui/src/components/thread/SpeechPlayback.tsx b/webui/src/components/thread/SpeechPlayback.tsx
+new file mode 100644
+index 000000000..b8412f48d
+--- /dev/null
++++ b/webui/src/components/thread/SpeechPlayback.tsx
+@@ -0,0 +1,183 @@
++import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
++import { useTranslation } from "react-i18next";
++
++import {
++  SpeechPlaybackContext,
++  type SpeechPlaybackContextValue,
++  type SpeechPlaybackStatus,
++} from "@/components/thread/speech-playback-context";
++import { useLocalPreferences } from "@/hooks/useLocalPreferences";
++import { useThreadVisibility } from "@/hooks/useThreadVisibility";
++import { useToastAttempt } from "@/hooks/useToastAttempt";
++import { fetchSpeechSay } from "@/lib/api";
++import { writeLocalPreferences } from "@/lib/local-preferences";
++import { speechAutoMode, speechAutoPlays, speechNeedsMp3, speechRequestText } from "@/lib/speech-playback";
++import type { SpeechSettingsPayload, UIMessage } from "@/lib/types";
++
++const DEFAULT_MAX_CHARS = 1500;
++
++function isAutoplayBlocked(error: unknown): boolean {
++  return !!error && typeof error === "object" && (error as { name?: string }).name === "NotAllowedError";
++}
++
++function lastPrompt(messages: UIMessage[]): UIMessage | undefined {
++  for (let index = messages.length - 1; index >= 0; index -= 1) {
++    if (messages[index].role === "user") return messages[index];
++  }
++  return undefined;
++}
++
++interface SpeechPlaybackProviderProps {
++  speech: SpeechSettingsPayload | null | undefined;
++  token: string;
++  sessionKey: string | null;
++  messages: UIMessage[];
++  children: ReactNode;
++}
++
++/** Owns the single audio element shared by every message in this thread. */
++export function SpeechPlaybackProvider({ speech, token, sessionKey, messages, children }: SpeechPlaybackProviderProps) {
++  const { t } = useTranslation();
++  const preferences = useLocalPreferences();
++  const paneVisible = useThreadVisibility();
++  const available = !!speech?.enabled && !!speech.provider_configured;
++  const mode = speechAutoMode(speech?.mode ?? "off", preferences.speechReadAloud);
++  const readAloud = available && mode !== "off";
++  const maxChars = speech?.max_chars ?? DEFAULT_MAX_CHARS;
++
++  const [activeId, setActiveId] = useState<string | null>(null);
++  const [status, setStatus] = useState<SpeechPlaybackStatus>("idle");
++  const audioRef = useRef<HTMLAudioElement | null>(null);
++  const urlRef = useRef<string | null>(null);
++  const requestRef = useRef(0);
++  const dictatedDraftRef = useRef(false);
++  const dictatedPromptRef = useRef(false);
++  const promptIdRef = useRef<string | null>(null);
++  const streamedIdsRef = useRef(new Set<string>());
++  const spokenIdsRef = useRef(new Set<string>());
++  const beginError = useToastAttempt(sessionKey);
++
++  const releaseAudio = useCallback(() => {
++    audioRef.current?.pause();
++    audioRef.current = null;
++    if (urlRef.current) {
++      URL.revokeObjectURL(urlRef.current);
++      urlRef.current = null;
++    }
++  }, []);
++
++  const stop = useCallback(() => {
++    requestRef.current += 1;
++    releaseAudio();
++    setActiveId(null);
++    setStatus("idle");
++  }, [releaseAudio]);
++
++  const begin = useCallback(async (message: { id: string; content: string }, auto: boolean) => {
++    const text = speechRequestText(message.content, maxChars);
++    if (!available || !token || !text.trim()) return;
++    const request = ++requestRef.current;
++    releaseAudio();
++    setActiveId(message.id);
++    setStatus("loading");
++    const attempt = beginError();
++    try {
++      const blob = await fetchSpeechSay(token, { text, mp3: speechNeedsMp3(navigator.userAgent) });
++      if (requestRef.current !== request) return;
++      const url = URL.createObjectURL(blob);
++      urlRef.current = url;
++      const audio = new Audio(url);
++      audioRef.current = audio;
++      audio.onended = () => {
++        if (requestRef.current !== request) return;
++        releaseAudio();
++        setActiveId(null);
++        setStatus("idle");
++      };
++      await audio.play();
++      if (requestRef.current !== request) return;
++      setStatus("playing");
++    } catch (error) {
++      if (requestRef.current !== request) return;
++      // Autoplay policy: keep the fetched audio so a tap can start it.
++      if (auto && isAutoplayBlocked(error)) {
++        setStatus("blocked");
++        return;
++      }
++      stop();
++      attempt.show?.({
++        tone: "error",
++        message: t("message.readAloudFailed"),
++        detail: error instanceof Error ? error.message : undefined,
++      });
++    }
++  }, [available, beginError, maxChars, releaseAudio, stop, t, token]);
++
++  const pause = useCallback(() => {
++    if (!audioRef.current) return;
++    audioRef.current.pause();
++    setStatus("paused");
++  }, []);
++
++  const resume = useCallback(() => {
++    const audio = audioRef.current;
++    if (!audio) return;
++    void audio.play().then(
++      () => setStatus("playing"),
++      () => setStatus("blocked"),
++    );
++  }, []);
++
++  const speak = useCallback((message: { id: string; content: string }) => {
++    void begin(message, false);
++  }, [begin]);
++
++  const noteDictation = useCallback(() => {
++    dictatedDraftRef.current = true;
++  }, []);
++
++  const toggleReadAloud = useCallback(() => {
++    writeLocalPreferences({ ...preferences, speechReadAloud: !readAloud });
++  }, [preferences, readAloud]);
++
++  useLayoutEffect(() => {
++    stop();
++    streamedIdsRef.current.clear();
++    spokenIdsRef.current.clear();
++    promptIdRef.current = null;
++    dictatedPromptRef.current = false;
++    // The dictated draft survives navigation: a first prompt creates its chat.
++    return stop;
++  }, [sessionKey, stop]);
++
++  useEffect(() => {
++    if (!paneVisible || !available) stop();
++  }, [available, paneVisible, stop]);
++
++  useEffect(() => {
++    const prompt = lastPrompt(messages);
++    if (prompt && prompt.id !== promptIdRef.current) {
++      promptIdRef.current = prompt.id;
++      dictatedPromptRef.current = dictatedDraftRef.current;
++      dictatedDraftRef.current = false;
++    }
++    const last = messages.at(-1);
++    if (!last || last.role !== "assistant" || last.kind || last.activityKind) return;
++    if (last.isStreaming) {
++      streamedIdsRef.current.add(last.id);
++      return;
++    }
++    // Replayed history was never streamed here, so it is never spoken on open.
++    if (!streamedIdsRef.current.has(last.id) || spokenIdsRef.current.has(last.id)) return;
++    // A reply is decided once, so enabling the toggle never reads an old answer.
++    spokenIdsRef.current.add(last.id);
++    if (!readAloud || !last.content.trim() || !speechAutoPlays(mode, dictatedPromptRef.current)) return;
++    void begin(last, true);
++  }, [begin, messages, mode, readAloud]);
++
++  const value = useMemo<SpeechPlaybackContextValue>(() => ({
++    available, readAloud, toggleReadAloud, activeId, status, speak, pause, resume, stop, noteDictation,
++  }), [activeId, available, noteDictation, pause, readAloud, resume, speak, status, stop, toggleReadAloud]);
++
++  return <SpeechPlaybackContext.Provider value={value}>{children}</SpeechPlaybackContext.Provider>;
++}
+diff --git a/webui/src/components/thread/ThreadComposer.tsx b/webui/src/components/thread/ThreadComposer.tsx
+index b4b7d6994..5829cae6b 100644
+--- a/webui/src/components/thread/ThreadComposer.tsx
++++ b/webui/src/components/thread/ThreadComposer.tsx
+@@ -10,6 +10,7 @@ import {
+   Maximize2,
+   Minimize2,
+   Quote,
++  SpeakerIcon,
+   ToolRunIcon,
+   Trash2,
+   X,
+@@ -66,11 +67,13 @@ import {
+   type SlashPalettePlacement,
+ } from "@/components/thread/ComposerPalette";
+ import {
++  HoverHint,
+   Tooltip,
+   TooltipContent,
+   TooltipProvider,
+   TooltipTrigger,
+ } from "@/components/ui/tooltip";
++import { useSpeechPlayback } from "@/components/thread/speech-playback-context";
+ import {
+   WorkspaceAccessMenu,
+   WorkspaceProjectPicker,
+@@ -556,6 +559,8 @@ export function ThreadComposer({
+     requestAnimationFrame(() => textareaRef.current?.focus());
+   }, []);
+   const showToast = useToast();
++  const speech = useSpeechPlayback();
++  const noteDictation = speech?.noteDictation;
+   const beginError = useToastAttempt(`${draftKey}:${scopeIdentity}`);
+   const beginPresetError = useToastAttempt(onInspectImagePreset);
+   const reportError = useCallback((message: string) => {
+@@ -1366,6 +1371,7 @@ export function ThreadComposer({
+   const appendTranscription = useCallback((text: string) => {
+     const transcript = text.trim();
+     if (!transcript) return;
++    noteDictation?.();
+     setDraft((current) => {
+       if (!current.value.trim()) return { value: transcript, anchors: [] };
+       const end = current.value.length;
+@@ -1374,7 +1380,7 @@ export function ThreadComposer({
+     setSlashMenuDismissed(false);
+     setCliAppMenuDismissed(false);
+     focusTextarea();
+-  }, [focusTextarea]);
++  }, [focusTextarea, noteDictation]);
+ 
+   const {
+     recorder: voiceRecorder,
+@@ -1921,6 +1927,26 @@ export function ThreadComposer({
+   const usageInMeta = mobileWorkspaceControls || narrowUsageControls;
+   const usageControl = !isRecording
+     ? renderContextUsage?.({ showLabel: usageInMeta, compactLabel: mobileWorkspaceControls }) : null;
++  const readAloudControl = speech?.available && !isRecording ? (
++    <HoverHint content={t("thread.composer.readAloudHint")} side="top" align="center">
++      <Button
++        type="button"
++        size="icon"
++        variant="icon"
++        data-composer-read-aloud
++        aria-label={t("thread.composer.readAloud")}
++        aria-pressed={speech.readAloud}
++        onClick={speech.toggleReadAloud}
++        className={cn(
++          "thread-composer-action thread-composer-round-action touch-target shrink-0 rounded-xl",
++          "h-[var(--composer-action-size)] w-[var(--composer-action-size)]",
++          speech.readAloud ? "text-foreground" : "text-muted-foreground hover:text-foreground",
++        )}
++      >
++        <SpeakerIcon className="h-3.5 w-3.5" />
++      </Button>
++    </HoverHint>
++  ) : null;
+   const inputTextClasses = cn(
+     // The native input and its reference overlay must wrap and space text alike.
+     "inset-scrollbar w-full resize-none bg-transparent text-composer [text-autospace:no-autospace]",
+@@ -2283,6 +2309,7 @@ export function ThreadComposer({
+             ) : null}
+             {!mobileInlineThread ? modelControl : null}
+             {!usageInMeta ? usageControl : null}
++            {readAloudControl}
+             <TooltipProvider>
+               <Tooltip>
+                 <TooltipTrigger asChild>
+diff --git a/webui/src/components/thread/ThreadMessages.tsx b/webui/src/components/thread/ThreadMessages.tsx
+index 7df29f97a..ab11e73ca 100644
+--- a/webui/src/components/thread/ThreadMessages.tsx
++++ b/webui/src/components/thread/ThreadMessages.tsx
+@@ -1,7 +1,7 @@
+ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+ import { MoreHorizontal } from "@/icons";
+ import { useTranslation } from "react-i18next";
+-import { MessageBlockMenuActions, MessageBubble, MessageCopyButton } from "@/components/MessageBubble";
++import { MessageBlockMenuActions, MessageBubble, MessageCopyButton, MessageSpeakButton } from "@/components/MessageBubble";
+ import { FallbackResponseSources } from "@/components/ResponseSourceBadge";
+ import { AgentActivityCluster } from "@/components/thread/AgentActivityCluster";
+ import { sameHistoryRowIdentity, type HistoryRowIdentity, type HistoryRowSource } from "@/components/thread/history-row-identity";
+@@ -518,6 +518,7 @@ function MessageBlockMenu({
+   if (mobileActions) {
+     return <div data-message-mobile-actions className={cn("mt-1 flex items-center", message.role === "user" ? "me-2 justify-end" : "-ms-2")}>
+       <MessageCopyButton message={message} className="h-11 w-8 [&_svg]:h-4 [&_svg]:w-4" />
++      <MessageSpeakButton message={message} className="h-11 w-8 [&_svg]:h-4 [&_svg]:w-4" />
+       <Dialog open={open} onOpenChange={onOpenChange}>
+         <DialogTrigger asChild>
+           <button type="button" data-message-block-menu-trigger aria-label={label}
+diff --git a/webui/src/components/thread/ThreadShell.tsx b/webui/src/components/thread/ThreadShell.tsx
+index 00180b944..ec90aa6ba 100644
+--- a/webui/src/components/thread/ThreadShell.tsx
++++ b/webui/src/components/thread/ThreadShell.tsx
+@@ -20,6 +20,7 @@ import { ModelFallbackNotice } from "@/components/thread/ModelFallbackNotice";
+ import { SandboxNotice } from "@/components/thread/SandboxNotice";
+ import { useSandboxNotice } from "@/components/thread/useSandboxNotice";
+ import { RecoveryNotice } from "@/components/thread/RecoveryNotice";
++import { SpeechPlaybackProvider } from "@/components/thread/SpeechPlayback";
+ import { SubagentTasksProvider } from "@/components/thread/SubagentTasks";
+ import { SubagentTaskDock } from "@/components/thread/SubagentTaskDock";
+ import { latestSubagentInputKey } from "@/lib/subagent-tasks";
+@@ -1606,6 +1607,9 @@ function ThreadShellContent({
+       windowReady={messagesReady && visibleWindow?.key === historyKey && (!initialHistoryLoading || visibleWindow.hasMessages)}
+       active={composerActive}
+       enabled={!temporary && !!session?.key.startsWith("websocket:") && webuiCapabilities.includes("webui.subagents.v1")}>
++    <SpeechPlaybackProvider speech={settings?.speech} token={token}
++      sessionKey={chatId ?? historyKey}
++      messages={displayMessages}>
+     <section ref={setSidebarHost} data-preview-open={sidebarOpen || undefined} data-temporary-readonly={temporaryReadOnly || undefined} className="thread-preview-layout relative flex min-h-0 flex-1 overflow-hidden">
+       <div ref={setConversationElement} className={cn(
+         "thread-conversation relative flex min-w-0 flex-1 flex-col overflow-hidden",
+@@ -1782,6 +1786,7 @@ function ThreadShellContent({
+         </ToastProvider>
+       ) : null}
+     </section>
++    </SpeechPlaybackProvider>
+     </SubagentTasksProvider>
+   );
+ }
+diff --git a/webui/src/components/thread/message-actions.css b/webui/src/components/thread/message-actions.css
+index fe82a7b21..f51daf372 100644
+--- a/webui/src/components/thread/message-actions.css
++++ b/webui/src/components/thread/message-actions.css
+@@ -53,6 +53,7 @@
+ 
+ [data-context-block-active] .message-side-actions,
+ .message-side-actions:has(button[aria-expanded="true"][aria-haspopup="dialog"]),
++.message-side-actions:has([data-speech-status]:not([data-speech-status="idle"])),
+ .message-side-actions:has(:focus-visible) {
+   pointer-events: auto;
+   opacity: 1;
+diff --git a/webui/src/components/thread/speech-playback-context.ts b/webui/src/components/thread/speech-playback-context.ts
+new file mode 100644
+index 000000000..912141edd
+--- /dev/null
++++ b/webui/src/components/thread/speech-playback-context.ts
+@@ -0,0 +1,25 @@
++import { createContext, useContext } from "react";
++
++export type SpeechPlaybackStatus = "idle" | "loading" | "playing" | "paused" | "blocked";
++
++export interface SpeechPlaybackContextValue {
++  /** Speech is enabled and its provider is configured. */
++  available: boolean;
++  /** Auto playback is on for this browser. */
++  readAloud: boolean;
++  toggleReadAloud: () => void;
++  activeId: string | null;
++  status: SpeechPlaybackStatus;
++  speak: (message: { id: string; content: string }) => void;
++  pause: () => void;
++  resume: () => void;
++  stop: () => void;
++  /** The composer received dictated text for the prompt being written. */
++  noteDictation: () => void;
++}
++
++export const SpeechPlaybackContext = createContext<SpeechPlaybackContextValue | null>(null);
++
++export function useSpeechPlayback() {
++  return useContext(SpeechPlaybackContext);
++}
+diff --git a/webui/src/i18n/locales/en/common.json b/webui/src/i18n/locales/en/common.json
+index 6ea209814..f87a3f415 100644
+--- a/webui/src/i18n/locales/en/common.json
++++ b/webui/src/i18n/locales/en/common.json
+@@ -2015,6 +2015,8 @@
+         "edit": "Edit message"
+       },
+       "attachImage": "Attach files",
++      "readAloud": "Read replies aloud",
++      "readAloudHint": "Read the agent's replies aloud in this browser. Overrides the reply mode in Voice replies settings.",
+       "tools": {
+         "voice": "Voice input"
+       },
+@@ -2400,6 +2402,13 @@
+     },
+     "copyReply": "Copy",
+     "copiedReply": "Copied",
++    "readAloud": "Read aloud",
++    "readAloudLoading": "Preparing audio",
++    "readAloudPause": "Pause",
++    "readAloudResume": "Resume",
++    "readAloudStop": "Stop",
++    "readAloudBlocked": "Tap to listen",
++    "readAloudFailed": "Could not play this reply.",
+     "expandUserMessage": "Show more",
+     "collapseUserMessage": "Show less",
+     "fileEditDiffUnavailable": "Diff unavailable",
+diff --git a/webui/src/i18n/locales/es/common.json b/webui/src/i18n/locales/es/common.json
+index e9f05cdef..d055c8acc 100644
+--- a/webui/src/i18n/locales/es/common.json
++++ b/webui/src/i18n/locales/es/common.json
+@@ -2015,6 +2015,8 @@
+         "edit": "Editar mensaje"
+       },
+       "attachImage": "Adjuntar archivos",
++      "readAloud": "Leer respuestas en voz alta",
++      "readAloudHint": "Lee en voz alta las respuestas del agente en este navegador. Anula el modo de respuesta de los ajustes de Respuestas de voz.",
+       "tools": {
+         "voice": "Entrada de voz"
+       },
+@@ -2150,6 +2152,13 @@
+     },
+     "copyReply": "Copiar",
+     "copiedReply": "Copiado",
++    "readAloud": "Leer en voz alta",
++    "readAloudLoading": "Preparando audio",
++    "readAloudPause": "Pausar",
++    "readAloudResume": "Reanudar",
++    "readAloudStop": "Detener",
++    "readAloudBlocked": "Toca para escuchar",
++    "readAloudFailed": "No se pudo reproducir esta respuesta.",
+     "expandUserMessage": "Mostrar más",
+     "collapseUserMessage": "Mostrar menos",
+     "fileEditDiffUnavailable": "Sin diferencias",
+diff --git a/webui/src/i18n/locales/fr/common.json b/webui/src/i18n/locales/fr/common.json
+index 55be6838f..9e5aa77eb 100644
+--- a/webui/src/i18n/locales/fr/common.json
++++ b/webui/src/i18n/locales/fr/common.json
+@@ -2015,6 +2015,8 @@
+         "edit": "Modifier le message"
+       },
+       "attachImage": "Joindre des fichiers",
++      "readAloud": "Lire les réponses à voix haute",
++      "readAloudHint": "Lit les réponses de l'agent à voix haute dans ce navigateur. Remplace le mode de réponse des réglages Réponses vocales.",
+       "tools": {
+         "voice": "Entrée vocale"
+       },
+@@ -2150,6 +2152,13 @@
+     },
+     "copyReply": "Copier",
+     "copiedReply": "Copié",
++    "readAloud": "Lire à voix haute",
++    "readAloudLoading": "Préparation de l'audio",
++    "readAloudPause": "Pause",
++    "readAloudResume": "Reprendre",
++    "readAloudStop": "Arrêter",
++    "readAloudBlocked": "Touchez pour écouter",
++    "readAloudFailed": "Impossible de lire cette réponse.",
+     "expandUserMessage": "Afficher plus",
+     "collapseUserMessage": "Afficher moins",
+     "fileEditDiffUnavailable": "Diff indisponible",
+diff --git a/webui/src/i18n/locales/he/common.json b/webui/src/i18n/locales/he/common.json
+index 4d95ab585..57635a05c 100644
+--- a/webui/src/i18n/locales/he/common.json
++++ b/webui/src/i18n/locales/he/common.json
+@@ -2016,6 +2016,8 @@
+         "edit": "עריכת הודעה"
+       },
+       "attachImage": "צירוף קבצים",
++      "readAloud": "הקראת תשובות",
++      "readAloudHint": "מקריא את תשובות הסוכן בדפדפן הזה. גובר על מצב התשובה בהגדרות תשובות קוליות.",
+       "tools": {
+         "voice": "קלט קולי"
+       },
+@@ -2380,6 +2382,13 @@
+     },
+     "copyReply": "העתקת תשובה",
+     "copiedReply": "התשובה הועתקה",
++    "readAloud": "הקראה",
++    "readAloudLoading": "מכין שמע",
++    "readAloudPause": "השהיה",
++    "readAloudResume": "המשך",
++    "readAloudStop": "עצירה",
++    "readAloudBlocked": "הקשה כדי להאזין",
++    "readAloudFailed": "לא ניתן להשמיע את התשובה הזו.",
+     "expandUserMessage": "הרחבת הודעה",
+     "collapseUserMessage": "כיווץ הודעה",
+     "fileEditDiffUnavailable": "אין הבדל זמין",
+diff --git a/webui/src/i18n/locales/id/common.json b/webui/src/i18n/locales/id/common.json
+index 87630a2cd..279ddbf55 100644
+--- a/webui/src/i18n/locales/id/common.json
++++ b/webui/src/i18n/locales/id/common.json
+@@ -2015,6 +2015,8 @@
+         "edit": "Ubah pesan"
+       },
+       "attachImage": "Lampirkan file",
++      "readAloud": "Bacakan balasan",
++      "readAloudHint": "Membacakan balasan agen di browser ini. Mengganti mode balasan dari pengaturan Balasan suara.",
+       "tools": {
+         "voice": "Input suara"
+       },
+@@ -2150,6 +2152,13 @@
+     },
+     "copyReply": "Salin",
+     "copiedReply": "Disalin",
++    "readAloud": "Bacakan",
++    "readAloudLoading": "Menyiapkan audio",
++    "readAloudPause": "Jeda",
++    "readAloudResume": "Lanjutkan",
++    "readAloudStop": "Hentikan",
++    "readAloudBlocked": "Ketuk untuk mendengarkan",
++    "readAloudFailed": "Tidak dapat memutar balasan ini.",
+     "expandUserMessage": "Tampilkan lebih banyak",
+     "collapseUserMessage": "Tampilkan lebih sedikit",
+     "fileEditDiffUnavailable": "Diff tidak tersedia",
+diff --git a/webui/src/i18n/locales/ja/common.json b/webui/src/i18n/locales/ja/common.json
+index bc3aa070c..c3fac35f5 100644
+--- a/webui/src/i18n/locales/ja/common.json
++++ b/webui/src/i18n/locales/ja/common.json
+@@ -2015,6 +2015,8 @@
+         "edit": "メッセージを編集"
+       },
+       "attachImage": "ファイルを添付",
++      "readAloud": "返信を読み上げる",
++      "readAloudHint": "このブラウザーでエージェントの返信を読み上げます。「音声返信」設定の返信モードより優先されます。",
+       "tools": {
+         "voice": "音声入力"
+       },
+@@ -2150,6 +2152,13 @@
+     },
+     "copyReply": "コピー",
+     "copiedReply": "コピー済み",
++    "readAloud": "読み上げ",
++    "readAloudLoading": "音声を準備中",
++    "readAloudPause": "一時停止",
++    "readAloudResume": "再開",
++    "readAloudStop": "停止",
++    "readAloudBlocked": "タップして聞く",
++    "readAloudFailed": "この返信を再生できませんでした。",
+     "expandUserMessage": "さらに表示",
+     "collapseUserMessage": "折りたたむ",
+     "fileEditDiffUnavailable": "差分なし",
+diff --git a/webui/src/i18n/locales/ko/common.json b/webui/src/i18n/locales/ko/common.json
+index 8cdd42c68..ae7d21aff 100644
+--- a/webui/src/i18n/locales/ko/common.json
++++ b/webui/src/i18n/locales/ko/common.json
+@@ -2015,6 +2015,8 @@
+         "edit": "메시지 편집"
+       },
+       "attachImage": "파일 첨부",
++      "readAloud": "답변 소리 내어 읽기",
++      "readAloudHint": "이 브라우저에서 에이전트의 답변을 소리 내어 읽습니다. '음성 답변' 설정의 답변 모드보다 우선합니다.",
+       "tools": {
+         "voice": "음성 입력"
+       },
+@@ -2150,6 +2152,13 @@
+     },
+     "copyReply": "복사",
+     "copiedReply": "복사됨",
++    "readAloud": "소리 내어 읽기",
++    "readAloudLoading": "오디오 준비 중",
++    "readAloudPause": "일시정지",
++    "readAloudResume": "다시 재생",
++    "readAloudStop": "정지",
++    "readAloudBlocked": "탭하여 듣기",
++    "readAloudFailed": "이 답변을 재생하지 못했습니다.",
+     "expandUserMessage": "더 보기",
+     "collapseUserMessage": "접기",
+     "fileEditDiffUnavailable": "차이 없음",
+diff --git a/webui/src/i18n/locales/pt-BR/common.json b/webui/src/i18n/locales/pt-BR/common.json
+index 5fe6cae5f..643b4ab48 100644
+--- a/webui/src/i18n/locales/pt-BR/common.json
++++ b/webui/src/i18n/locales/pt-BR/common.json
+@@ -2015,6 +2015,8 @@
+         "edit": "Editar mensagem"
+       },
+       "attachImage": "Anexar imagem",
++      "readAloud": "Ler respostas em voz alta",
++      "readAloudHint": "Lê as respostas do agente em voz alta neste navegador. Substitui o modo de resposta das configurações de Respostas de voz.",
+       "tools": {
+         "voice": "Entrada de voz"
+       },
+@@ -2375,6 +2377,13 @@
+     },
+     "copyReply": "Copiar",
+     "copiedReply": "Copiado",
++    "readAloud": "Ler em voz alta",
++    "readAloudLoading": "Preparando áudio",
++    "readAloudPause": "Pausar",
++    "readAloudResume": "Retomar",
++    "readAloudStop": "Parar",
++    "readAloudBlocked": "Toque para ouvir",
++    "readAloudFailed": "Não foi possível reproduzir esta resposta.",
+     "expandUserMessage": "Mostrar mais",
+     "collapseUserMessage": "Mostrar menos",
+     "fileEditDiffUnavailable": "Diff indisponível",
+diff --git a/webui/src/i18n/locales/ru/common.json b/webui/src/i18n/locales/ru/common.json
+index 89170dda1..8fe519cae 100644
+--- a/webui/src/i18n/locales/ru/common.json
++++ b/webui/src/i18n/locales/ru/common.json
+@@ -2017,6 +2017,8 @@
+         "edit": "Изменить сообщение"
+       },
+       "attachImage": "Прикрепить файлы",
++      "readAloud": "Озвучивать ответы",
++      "readAloudHint": "Озвучивать ответы агента в этом браузере. Переопределяет режим ответа из настроек «Голосовые ответы».",
+       "tools": {
+         "voice": "Голосовой ввод"
+       },
+@@ -2418,6 +2420,13 @@
+     },
+     "copyReply": "Копировать",
+     "copiedReply": "Скопировано",
++    "readAloud": "Озвучить",
++    "readAloudLoading": "Подготовка аудио",
++    "readAloudPause": "Пауза",
++    "readAloudResume": "Продолжить",
++    "readAloudStop": "Остановить",
++    "readAloudBlocked": "Нажмите, чтобы прослушать",
++    "readAloudFailed": "Не удалось воспроизвести ответ.",
+     "expandUserMessage": "Показать больше",
+     "collapseUserMessage": "Показать меньше",
+     "fileEditDiffUnavailable": "Различия недоступны",
+diff --git a/webui/src/i18n/locales/vi/common.json b/webui/src/i18n/locales/vi/common.json
+index 7ec0ceb45..06c351dac 100644
+--- a/webui/src/i18n/locales/vi/common.json
++++ b/webui/src/i18n/locales/vi/common.json
+@@ -2015,6 +2015,8 @@
+         "edit": "Sửa tin nhắn"
+       },
+       "attachImage": "Đính kèm tệp",
++      "readAloud": "Đọc to câu trả lời",
++      "readAloudHint": "Đọc to câu trả lời của tác nhân trong trình duyệt này. Ghi đè chế độ trả lời trong cài đặt Trả lời bằng giọng nói.",
+       "tools": {
+         "voice": "Nhập bằng giọng nói"
+       },
+@@ -2150,6 +2152,13 @@
+     },
+     "copyReply": "Sao chép",
+     "copiedReply": "Đã sao chép",
++    "readAloud": "Đọc to",
++    "readAloudLoading": "Đang chuẩn bị âm thanh",
++    "readAloudPause": "Tạm dừng",
++    "readAloudResume": "Tiếp tục",
++    "readAloudStop": "Dừng",
++    "readAloudBlocked": "Chạm để nghe",
++    "readAloudFailed": "Không phát được câu trả lời này.",
+     "expandUserMessage": "Hiển thị thêm",
+     "collapseUserMessage": "Thu gọn",
+     "fileEditDiffUnavailable": "Không có diff",
+diff --git a/webui/src/i18n/locales/zh-CN/common.json b/webui/src/i18n/locales/zh-CN/common.json
+index fef06fe44..8125f522c 100644
+--- a/webui/src/i18n/locales/zh-CN/common.json
++++ b/webui/src/i18n/locales/zh-CN/common.json
+@@ -2015,6 +2015,8 @@
+         "edit": "编辑消息"
+       },
+       "attachImage": "添加文件",
++      "readAloud": "朗读回复",
++      "readAloudHint": "在此浏览器中朗读代理的回复。会覆盖「语音回复」设置中的回复模式。",
+       "tools": {
+         "voice": "语音输入"
+       },
+@@ -2400,6 +2402,13 @@
+     },
+     "copyReply": "复制",
+     "copiedReply": "已复制",
++    "readAloud": "朗读",
++    "readAloudLoading": "正在准备音频",
++    "readAloudPause": "暂停",
++    "readAloudResume": "继续",
++    "readAloudStop": "停止",
++    "readAloudBlocked": "点击收听",
++    "readAloudFailed": "无法播放这条回复。",
+     "expandUserMessage": "展开",
+     "collapseUserMessage": "收起",
+     "fileEditDiffUnavailable": "暂无差异",
+diff --git a/webui/src/i18n/locales/zh-TW/common.json b/webui/src/i18n/locales/zh-TW/common.json
+index 9d4f6efd3..d02cfc73e 100644
+--- a/webui/src/i18n/locales/zh-TW/common.json
++++ b/webui/src/i18n/locales/zh-TW/common.json
+@@ -2015,6 +2015,8 @@
+         "edit": "編輯訊息"
+       },
+       "attachImage": "附加檔案",
++      "readAloud": "朗讀回覆",
++      "readAloudHint": "在此瀏覽器中朗讀代理的回覆。會覆寫「語音回覆」設定中的回覆模式。",
+       "tools": {
+         "voice": "語音輸入"
+       },
+@@ -2149,6 +2151,13 @@
+     },
+     "copyReply": "複製",
+     "copiedReply": "已複製",
++    "readAloud": "朗讀",
++    "readAloudLoading": "正在準備音訊",
++    "readAloudPause": "暫停",
++    "readAloudResume": "繼續",
++    "readAloudStop": "停止",
++    "readAloudBlocked": "點擊收聽",
++    "readAloudFailed": "無法播放這則回覆。",
+     "expandUserMessage": "展開",
+     "collapseUserMessage": "收起",
+     "fileEditDiffUnavailable": "暫無差異",
+diff --git a/webui/src/icons/index.tsx b/webui/src/icons/index.tsx
+index f235b360a..724f9f4f7 100644
+--- a/webui/src/icons/index.tsx
++++ b/webui/src/icons/index.tsx
+@@ -90,6 +90,7 @@ export const ImageIcon = /*#__PURE__*/ createIcon("image", <><path d="M8.74 2.5c
+ export const ImagePlus = /*#__PURE__*/ createIcon("image-plus", <><path d="M7.4 13.5H4.7C3.2 13.5 2.5 12.8 2.5 11.3V4.7C2.5 3.2 3.2 2.5 4.7 2.5H11.3C12.8 2.5 13.5 3.2 13.5 4.7V7.4" fill="none"/><circle cx="6" cy="5.75" r="1" fill="none"/><path d="M3.5 12.2L6.6 9.1L8.2 10.7" fill="none"/><path d="M11.6 9.35V13.85M9.35 11.6H13.85" fill="none"/></>);
+ export const ImageGenerationIcon = /*#__PURE__*/ createIcon("image-generation", <><path d="M7.5 2.75H4.7C3.2 2.75 2.5 3.45 2.5 4.95V11.3C2.5 12.8 3.2 13.5 4.7 13.5H11.05C12.55 13.5 13.25 12.8 13.25 11.3V8.5" fill="none"/><circle cx="5.75" cy="6" r="0.95" fill="none"/><path d="M3.2 12.25L6.5 8.95L11.25 13.25" fill="none"/><path d="M11.75 2L12.4 3.7L14.1 4.35L12.4 5L11.75 6.7L11.1 5L9.4 4.35L11.1 3.7L11.75 2Z"/></>, { productName: "image-generation" });
+ export const VoiceIcon = /*#__PURE__*/ createIcon("voice", <><path d="M8 2c0 0 0 0 0 0a2 2 0 0 1 2 2c0 0 0 0 0 0L10 6.85c0 0 0 0 0 0a2 2 0 0 1-2 2c0 0 0 0 0 0L8 8.85c0 0 0 0 0 0a2 2 0 0 1-2-2c0 0 0 0 0 0L6 4c0 0 0 0 0 0a2 2 0 0 1 2-2c0 0 0 0 0 0Z"/><path d="M3.75 7.4V7.85C3.75 10.2 5.65 12 8 12C10.35 12 12.25 10.2 12.25 7.85V7.4M8 12V13.85M5.75 13.85H10.25" fill="none"/></>, { productName: "voice" });
++export const SpeakerIcon = /*#__PURE__*/ createIcon("speaker", <><path d="M7.25 3.75L4.65 6.25H3.4C2.8 6.25 2.5 6.6 2.5 7.2V8.8C2.5 9.4 2.8 9.75 3.4 9.75H4.65L7.25 12.25Z"/><path d="M10.25 5.5C11.9 6.9 11.9 9.1 10.25 10.5" fill="none"/></>);
+ export const BookOpen = /*#__PURE__*/ createIcon("book-open", <><path d="M8 4.25C6.8 3.25 5.1 2.75 2.5 2.75V11.75C5.1 11.75 6.8 12.25 8 13.25C9.2 12.25 10.9 11.75 13.5 11.75V2.75C10.9 2.75 9.2 3.25 8 4.25Z"/><path d="M8 4.25V13.25" fill="none"/></>);
+ export const Circle = /*#__PURE__*/ createIcon("circle", <circle cx="8" cy="8" r="5.65"/>);
+ export const QueuedTaskIcon = /*#__PURE__*/ createIcon("clock", <><circle cx="8" cy="8" r="5.65"/><path d="M8 5V8.25L10.25 9.6" fill="none"/></>, { productName: "task-queued" });
+diff --git a/webui/src/icons/svg/speaker.svg b/webui/src/icons/svg/speaker.svg
+new file mode 100644
+index 000000000..b5efbc5ea
+--- /dev/null
++++ b/webui/src/icons/svg/speaker.svg
+@@ -0,0 +1 @@
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M7.25 3.75L4.65 6.25H3.4C2.8 6.25 2.5 6.6 2.5 7.2V8.8C2.5 9.4 2.8 9.75 3.4 9.75H4.65L7.25 12.25Z"/><path d="M10.25 5.5C11.9 6.9 11.9 9.1 10.25 10.5" fill="none"/></svg>
+diff --git a/webui/src/lib/api.ts b/webui/src/lib/api.ts
+index 6bf0fba45..815873313 100644
+--- a/webui/src/lib/api.ts
++++ b/webui/src/lib/api.ts
+@@ -1611,10 +1611,24 @@ export async function fetchSpeechPreview(
+   if (params.voice) query.set("voice", params.voice);
+   if (params.provider) query.set("provider", params.provider);
+   if (params.model) query.set("model", params.model);
++  return speechAudioRequest(`${base}/api/settings/speech/preview?${query}`, token, 30_000);
++}
++
++export async function fetchSpeechSay(
++  token: string,
++  params: { text: string; mp3?: boolean },
++  base: string = "",
++): Promise<Blob> {
++  const query = new URLSearchParams({ text: params.text });
++  if (params.mp3) query.set("format", "mp3");
++  return speechAudioRequest(`${base}/api/settings/speech/say?${query}`, token, 60_000);
++}
++
++async function speechAudioRequest(url: string, token: string, timeoutMs: number): Promise<Blob> {
+   const res = await fetchWithTimeout(
+-    `${base}/api/settings/speech/preview?${query}`,
++    url,
+     { headers: { Authorization: `Bearer ${token}` }, credentials: "same-origin" },
+-    30_000,
++    timeoutMs,
+   );
+   if (!res.ok) {
+     const text = (await res.text()).trim();
+diff --git a/webui/src/lib/local-preferences.ts b/webui/src/lib/local-preferences.ts
+index e3862e6b1..8165c799e 100644
+--- a/webui/src/lib/local-preferences.ts
++++ b/webui/src/lib/local-preferences.ts
+@@ -14,6 +14,8 @@ export interface LocalPreferences {
+   notificationReplyPreview: boolean;
+   notificationSound: boolean;
+   fileEditDisplayMode: FileEditDisplayMode;
++  /** null follows the configured speech mode; true/false overrides it here. */
++  speechReadAloud: boolean | null;
+ }
+ 
+ export const LOCAL_PREFS_STORAGE_KEY = "nanobot-webui.settings-preferences";
+@@ -34,6 +36,7 @@ export const DEFAULT_LOCAL_PREFS: LocalPreferences = {
+   notificationReplyPreview: false,
+   notificationSound: false,
+   fileEditDisplayMode: "summary",
++  speechReadAloud: null,
+ };
+ 
+ function normalizeFileEditDisplayMode(value: unknown): FileEditDisplayMode {
+@@ -60,6 +63,7 @@ export function readLocalPreferences(): LocalPreferences {
+       notificationReplyPreview: parsed.notificationReplyPreview === true,
+       notificationSound: parsed.notificationSound === true,
+       fileEditDisplayMode: normalizeFileEditDisplayMode(parsed.fileEditDisplayMode),
++      speechReadAloud: typeof parsed.speechReadAloud === "boolean" ? parsed.speechReadAloud : null,
+     };
+   } catch {
+     return DEFAULT_LOCAL_PREFS;
+diff --git a/webui/src/lib/speech-playback.ts b/webui/src/lib/speech-playback.ts
+new file mode 100644
+index 000000000..edca5390f
+--- /dev/null
++++ b/webui/src/lib/speech-playback.ts
+@@ -0,0 +1,41 @@
++import type { SpeechMode } from "./types";
++
++/** Safari and iOS WebKit browsers cannot decode OGG/Opus, so they need MP3. */
++export function speechNeedsMp3(userAgent: string): boolean {
++  const ua = userAgent.toLowerCase();
++  return ua.includes("safari") && !/chrome|chromium|edg|opr|android/.test(ua);
++}
++
++// The gateway reads the request line with an 8 KiB limit, and non-Latin text
++// percent-encodes to nine bytes per character.
++const SPEECH_QUERY_BUDGET = 6000;
++
++/** Cap message text at speech.maxChars and at what fits in the request line. */
++export function speechRequestText(text: string, maxChars: number): string {
++  const chars = Array.from(text).slice(0, Math.max(0, maxChars));
++  let end = chars.length;
++  let encoded = encodeURIComponent(chars.join(""));
++  if (encoded.length > SPEECH_QUERY_BUDGET) {
++    end = Math.floor((end * SPEECH_QUERY_BUDGET) / encoded.length);
++    while (end > 0) {
++      encoded = encodeURIComponent(chars.slice(0, end).join(""));
++      if (encoded.length <= SPEECH_QUERY_BUDGET) break;
++      end -= 1;
++    }
++  }
++  return chars.slice(0, end).join("");
++}
++
++/**
++ * Resolve the reply mode for this browser: an explicit toggle overrides the
++ * configured mode, an untouched toggle follows it.
++ */
++export function speechAutoMode(mode: SpeechMode, preference: boolean | null): SpeechMode {
++  if (preference === true) return "always";
++  if (preference === false) return "off";
++  return mode;
++}
++
++export function speechAutoPlays(mode: SpeechMode, dictated: boolean): boolean {
++  return mode === "always" || (mode === "voice-in" && dictated);
++}
+diff --git a/webui/src/tests/speech-playback.test.tsx b/webui/src/tests/speech-playback.test.tsx
+new file mode 100644
+index 000000000..04c385bed
+--- /dev/null
++++ b/webui/src/tests/speech-playback.test.tsx
+@@ -0,0 +1,325 @@
++import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++
++import { MessageSpeakButton } from "@/components/MessageBubble";
++import { SpeechPlaybackProvider } from "@/components/thread/SpeechPlayback";
++import { ThreadComposer } from "@/components/thread/ThreadComposer";
++import { ToastProvider } from "@/components/ui/toast";
++import { DEFAULT_LOCAL_PREFS, readLocalPreferences, writeLocalPreferences } from "@/lib/local-preferences";
++import { speechNeedsMp3, speechRequestText } from "@/lib/speech-playback";
++import type { SpeechSettingsPayload, UIMessage } from "@/lib/types";
++
++const SPEECH: SpeechSettingsPayload = {
++  enabled: true,
++  mode: "voice-in",
++  provider: "openai",
++  model: null,
++  voice: "alloy",
++  max_chars: 1500,
++  send_text: true,
++  fallback: "audio",
++  provider_configured: true,
++  providers: [],
++  speed: 1,
++  format: "opus",
++};
++
++class MockAudio {
++  static instances: MockAudio[] = [];
++  static blocked = false;
++  src: string;
++  onended: (() => void) | null = null;
++  pause = vi.fn();
++  play = vi.fn(async () => {
++    if (MockAudio.blocked) throw new DOMException("autoplay refused", "NotAllowedError");
++  });
++
++  constructor(src: string) {
++    this.src = src;
++    MockAudio.instances.push(this);
++  }
++}
++
++function audioResponse() {
++  return new Response(new Blob(["audio"], { type: "audio/ogg" }), {
++    status: 200,
++    headers: { "Content-Type": "audio/ogg" },
++  });
++}
++
++const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(
++  async () => audioResponse(),
++);
++
++function mockVoiceRecorder() {
++  const blob = new Blob(["voice"], { type: "audio/webm" });
++  Object.defineProperty(navigator, "mediaDevices", {
++    configurable: true,
++    value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: vi.fn() }] })) },
++  });
++  class FakeMediaRecorder {
++    static isTypeSupported = vi.fn((type: string) => type === "audio/webm");
++    state: RecordingState = "inactive";
++    mimeType = blob.type;
++    ondataavailable: ((event: BlobEvent) => void) | null = null;
++    onstop: (() => void) | null = null;
++    start() { this.state = "recording"; }
++    stop() {
++      this.state = "inactive";
++      this.ondataavailable?.({ data: blob } as BlobEvent);
++      this.onstop?.();
++    }
++  }
++  vi.stubGlobal("MediaRecorder", FakeMediaRecorder);
++  vi.stubGlobal("isSecureContext", true);
++}
++
++function message(id: string, role: UIMessage["role"], content: string, isStreaming = false): UIMessage {
++  return { id, role, content, createdAt: 1, isStreaming };
++}
++
++function Harness({
++  speech = SPEECH,
++  messages,
++  sessionKey = "websocket:chat-1",
++  composer = false,
++}: {
++  speech?: SpeechSettingsPayload | null;
++  messages: UIMessage[];
++  sessionKey?: string | null;
++  composer?: boolean;
++}) {
++  return (
++    <ToastProvider>
++      <SpeechPlaybackProvider speech={speech} token="token" sessionKey={sessionKey} messages={messages}>
++        {messages.map((item) => <MessageSpeakButton key={item.id} message={item} />)}
++        {composer ? (
++          <ThreadComposer onSend={vi.fn()} onTranscribeAudio={vi.fn(async () => "dictated prompt")} />
++        ) : null}
++      </SpeechPlaybackProvider>
++    </ToastProvider>
++  );
++}
++
++async function dictate() {
++  fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
++  await screen.findByLabelText("Recording 0:00");
++  await act(async () => {
++    await new Promise((resolve) => setTimeout(resolve, 700));
++  });
++  fireEvent.click(await screen.findByRole("button", { name: "Stop recording" }));
++  await waitFor(() => expect(screen.getByLabelText("Message input")).toHaveValue("dictated prompt"));
++}
++
++async function settle() {
++  await act(async () => { await Promise.resolve(); });
++}
++
++beforeEach(() => {
++  MockAudio.instances = [];
++  MockAudio.blocked = false;
++  fetchMock.mockClear();
++  fetchMock.mockImplementation(async () => audioResponse());
++  vi.stubGlobal("Audio", MockAudio);
++  vi.stubGlobal("fetch", fetchMock);
++  Object.defineProperty(URL, "createObjectURL", { configurable: true, value: vi.fn(() => "blob:speech") });
++  Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
++});
++
++afterEach(() => {
++  cleanup();
++  vi.unstubAllGlobals();
++  vi.restoreAllMocks();
++  localStorage.clear();
++});
++
++describe("speech playback", () => {
++  it("requests mp3 only for WebKit browsers and caps the requested text", () => {
++    expect(speechNeedsMp3("Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15")).toBe(true);
++    expect(speechNeedsMp3("Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 CriOS/120 Mobile/15E148 Safari/604.1")).toBe(true);
++    expect(speechNeedsMp3("Mozilla/5.0 (Windows NT 10.0) Chrome/120.0 Safari/537.36")).toBe(false);
++    expect(speechNeedsMp3("Mozilla/5.0 (Linux; Android 14) Chrome/120.0 Mobile Safari/537.36")).toBe(false);
++
++    expect(speechRequestText("short reply", 1500)).toBe("short reply");
++    expect(speechRequestText("a".repeat(2000), 100)).toHaveLength(100);
++    // Nine bytes per character once percent-encoded: the request line stays under 8 KiB.
++    const capped = speechRequestText("漢".repeat(2000), 4000);
++    expect(capped.length).toBeLessThan(700);
++    expect(encodeURIComponent(capped).length).toBeLessThanOrEqual(6000);
++  });
++
++  it("shows loading, playing, pause and stop states and plays one message at a time", async () => {
++    const first = message("a1", "assistant", "First reply.");
++    const second = message("a2", "assistant", "Second reply.");
++    render(<Harness messages={[first, second]} />);
++
++    let release: (response: Response) => void = () => {};
++    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { release = resolve; }));
++    fireEvent.click(screen.getAllByRole("button", { name: "Read aloud" })[0]);
++    expect(await screen.findByRole("button", { name: "Preparing audio" })).toBeDisabled();
++    expect(fetchMock).toHaveBeenCalledTimes(1);
++    expect(String(fetchMock.mock.calls[0][0])).toContain("/api/settings/speech/say?text=First+reply.");
++    await act(async () => { release(audioResponse()); });
++
++    const pause = await screen.findByRole("button", { name: "Pause" });
++    expect(MockAudio.instances).toHaveLength(1);
++    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
++
++    fireEvent.click(pause);
++    expect(MockAudio.instances[0].pause).toHaveBeenCalled();
++    fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
++    await screen.findByRole("button", { name: "Pause" });
++
++    fireEvent.click(screen.getByRole("button", { name: "Read aloud" }));
++    await waitFor(() => expect(MockAudio.instances).toHaveLength(2));
++    expect(screen.getAllByRole("button", { name: "Pause" })).toHaveLength(1);
++    expect(screen.getAllByRole("button", { name: "Read aloud" })).toHaveLength(1);
++
++    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
++    await waitFor(() => expect(screen.getAllByRole("button", { name: "Read aloud" })).toHaveLength(2));
++    expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
++    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:speech");
++  });
++
++  it("reads the reply after a dictated prompt and stays quiet for typed prompts", async () => {
++    mockVoiceRecorder();
++    const prompt = message("u1", "user", "dictated prompt");
++    const view = render(<Harness messages={[]} composer />);
++    await dictate();
++    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
++
++    view.rerender(<Harness messages={[prompt]} composer />);
++    view.rerender(<Harness messages={[prompt, message("a1", "assistant", "Spoken reply.", true)]} composer />);
++    view.rerender(<Harness messages={[prompt, message("a1", "assistant", "Spoken reply.")]} composer />);
++
++    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
++    expect(String(fetchMock.mock.calls[0][0])).toContain("text=Spoken+reply.");
++    await screen.findByRole("button", { name: "Pause" });
++
++    const typed = message("u2", "user", "typed prompt");
++    const answered = [prompt, message("a1", "assistant", "Spoken reply."), typed];
++    view.rerender(<Harness messages={answered} composer />);
++    view.rerender(<Harness messages={[...answered, message("a2", "assistant", "Quiet reply.", true)]} composer />);
++    view.rerender(<Harness messages={[...answered, message("a2", "assistant", "Quiet reply.")]} composer />);
++    await settle();
++    expect(fetchMock).toHaveBeenCalledTimes(1);
++  });
++
++  it("never replays history on open and honours always and off modes", async () => {
++    const history = [message("u1", "user", "old prompt"), message("a1", "assistant", "Old reply.")];
++    const always = { ...SPEECH, mode: "always" } as SpeechSettingsPayload;
++    const view = render(<Harness messages={history} />);
++    await settle();
++    expect(fetchMock).not.toHaveBeenCalled();
++
++    const typed = message("u2", "user", "typed prompt");
++    view.rerender(<Harness speech={always} messages={[...history, typed]} />);
++    view.rerender(<Harness speech={always} messages={[...history, typed, message("a2", "assistant", "New reply.", true)]} />);
++    view.rerender(<Harness speech={always} messages={[...history, typed, message("a2", "assistant", "New reply.")]} />);
++    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
++
++    cleanup();
++    fetchMock.mockClear();
++    const off = { ...SPEECH, mode: "off" } as SpeechSettingsPayload;
++    const prompt = message("u3", "user", "another prompt");
++    const manual = render(<Harness speech={off} messages={[prompt]} />);
++    manual.rerender(<Harness speech={off} messages={[prompt, message("a3", "assistant", "Manual only.", true)]} />);
++    manual.rerender(<Harness speech={off} messages={[prompt, message("a3", "assistant", "Manual only.")]} />);
++    await settle();
++    expect(fetchMock).not.toHaveBeenCalled();
++    fireEvent.click(screen.getByRole("button", { name: "Read aloud" }));
++    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
++  });
++
++  it("persists the read-aloud toggle per browser and overrides the configured mode", async () => {
++    mockVoiceRecorder();
++    writeLocalPreferences({ ...DEFAULT_LOCAL_PREFS });
++    const prompt = message("u1", "user", "dictated prompt");
++    const view = render(<Harness messages={[]} composer />);
++    expect(screen.getByRole("button", { name: "Read replies aloud" })).toHaveAttribute("aria-pressed", "true");
++
++    fireEvent.click(screen.getByRole("button", { name: "Read replies aloud" }));
++    expect(readLocalPreferences().speechReadAloud).toBe(false);
++    expect(screen.getByRole("button", { name: "Read replies aloud" })).toHaveAttribute("aria-pressed", "false");
++
++    await dictate();
++    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
++    view.rerender(<Harness messages={[prompt, message("a1", "assistant", "Silent reply.", true)]} composer />);
++    view.rerender(<Harness messages={[prompt, message("a1", "assistant", "Silent reply.")]} composer />);
++    await settle();
++    expect(fetchMock).not.toHaveBeenCalled();
++
++    // An explicit opt-in reads typed replies too, even in voice-in mode.
++    fireEvent.click(screen.getByRole("button", { name: "Read replies aloud" }));
++    expect(readLocalPreferences().speechReadAloud).toBe(true);
++    const typed = message("u2", "user", "typed prompt");
++    const answered = [prompt, message("a1", "assistant", "Silent reply."), typed];
++    view.rerender(<Harness messages={answered} composer />);
++    view.rerender(<Harness messages={[...answered, message("a2", "assistant", "Loud reply.", true)]} composer />);
++    view.rerender(<Harness messages={[...answered, message("a2", "assistant", "Loud reply.")]} composer />);
++    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
++    expect(String(fetchMock.mock.calls[0][0])).toContain("text=Loud+reply.");
++  });
++
++  it("offers Tap to listen when autoplay is refused and plays on tap", async () => {
++    mockVoiceRecorder();
++    MockAudio.blocked = true;
++    const prompt = message("u1", "user", "dictated prompt");
++    const view = render(<Harness messages={[]} composer />);
++    await dictate();
++    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
++    view.rerender(<Harness messages={[prompt, message("a1", "assistant", "Blocked reply.", true)]} composer />);
++    view.rerender(<Harness messages={[prompt, message("a1", "assistant", "Blocked reply.")]} composer />);
++
++    const listen = await screen.findByRole("button", { name: "Tap to listen" });
++    MockAudio.blocked = false;
++    fireEvent.click(listen);
++    await screen.findByRole("button", { name: "Pause" });
++    expect(screen.queryByRole("button", { name: "Tap to listen" })).not.toBeInTheDocument();
++  });
++
++  it("hides voice output when speech is disabled or unconfigured", () => {
++    const messages = [message("a1", "assistant", "A reply.")];
++    const view = render(<Harness speech={{ ...SPEECH, enabled: false }} messages={messages} composer />);
++    expect(screen.queryByRole("button", { name: "Read aloud" })).not.toBeInTheDocument();
++    expect(screen.queryByRole("button", { name: "Read replies aloud" })).not.toBeInTheDocument();
++
++    view.rerender(<Harness speech={{ ...SPEECH, provider_configured: false }} messages={messages} composer />);
++    expect(screen.queryByRole("button", { name: "Read aloud" })).not.toBeInTheDocument();
++    expect(screen.queryByRole("button", { name: "Read replies aloud" })).not.toBeInTheDocument();
++
++    view.rerender(<Harness speech={null} messages={messages} composer />);
++    expect(screen.queryByRole("button", { name: "Read aloud" })).not.toBeInTheDocument();
++    expect(fetchMock).not.toHaveBeenCalled();
++  });
++
++  it("stops playback when the chat changes or the thread unmounts", async () => {
++    const reply = message("a1", "assistant", "A reply.");
++    const view = render(<Harness messages={[reply]} />);
++    fireEvent.click(screen.getByRole("button", { name: "Read aloud" }));
++    await screen.findByRole("button", { name: "Pause" });
++
++    view.rerender(<Harness messages={[reply]} sessionKey="websocket:chat-2" />);
++    await waitFor(() => expect(screen.queryByRole("button", { name: "Pause" })).not.toBeInTheDocument());
++    expect(MockAudio.instances[0].pause).toHaveBeenCalled();
++
++    fireEvent.click(screen.getByRole("button", { name: "Read aloud" }));
++    await screen.findByRole("button", { name: "Pause" });
++    view.unmount();
++    expect(MockAudio.instances.at(-1)!.pause).toHaveBeenCalled();
++    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:speech");
++  });
++
++  it("reports a failed synthesis as a toast and returns to the idle action", async () => {
++    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ error: "provider down" }), {
++      status: 502, headers: { "Content-Type": "application/json" },
++    }));
++    render(<Harness messages={[message("a1", "assistant", "A reply.")]} />);
++    fireEvent.click(screen.getByRole("button", { name: "Read aloud" }));
++    const alert = await screen.findByRole("alert");
++    expect(alert.closest("[data-toast-tone=error]")).not.toBeNull();
++    expect(alert).toHaveTextContent("Could not play this reply.");
++    expect(alert).toHaveTextContent("provider down");
++    await waitFor(() => expect(screen.getByRole("button", { name: "Read aloud" })).toBeEnabled());
++  });
++});

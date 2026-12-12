@@ -1,0 +1,35 @@
+diff --git a/nanobot/agent/turn_delivery.py b/nanobot/agent/turn_delivery.py
+index dd42f6f..9481721 100644
+--- a/nanobot/agent/turn_delivery.py
++++ b/nanobot/agent/turn_delivery.py
+@@ -36,6 +36,10 @@ from nanobot.session.message_metadata import input_history_metadata
+ from nanobot.utils.cancellation import shield_and_drain
+ from nanobot.utils.helpers import strip_think
+ 
++# Cron turns carry this metadata key (nanobot.cron.session_turns.CRON_TRIGGER_META).
++CRON_SILENT_REPLY_META = "_cron_trigger"
++CRON_SILENT_REPLY = "NO_REPLY"
++
+ if TYPE_CHECKING:
+     from nanobot.utils.llm_runtime import LLMRuntime
+ 
+@@ -379,9 +383,18 @@ class TurnDelivery:
+                 metadata["response_input_ids"] = list(self._response_input_ids)
+             if metadata:
+                 response = dataclasses.replace(response, metadata={**response.metadata, **metadata})
++            # Scheduled jobs may answer exactly NO_REPLY when there is nothing
++            # to report: keep the turn successful but send nothing to the chat.
++            silent_cron_reply = (
++                failure is None
++                and CRON_SILENT_REPLY_META in (self.input_message.metadata or {})
++                and strip_think(response.content or "").strip() == CRON_SILENT_REPLY
++            )
+             # A websocket turn_end already carries the failure. A standalone
+             # notice has no such lifecycle event and must reach the destination.
+-            if not (failure and response.channel == "websocket" and publish_completion):
++            if silent_cron_reply:
++                pass
++            elif not (failure and response.channel == "websocket" and publish_completion):
+                 delivery = DeliveryRequest.from_context(
+                     self.input_message.metadata, self.session_key,
+                     self.delivery_message.session_generation,

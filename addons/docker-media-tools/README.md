@@ -8,43 +8,64 @@ A Docker build extra that puts media tools — ffmpeg, Node.js and yt-dlp — in
 
 ## What it does
 
-- Adds **ffmpeg** — convert, cut, transcode and inspect audio and video.
-- Adds **Node.js** — run media-related npm tools inside the container.
-- Adds **yt-dlp** — download media from supported sites for further processing.
-- Pure build-time extra: no nanobot code is patched.
+- Adds a `NANOBOT_SYSTEM_TOOLS` build argument to the nanobot Dockerfile: a comma-separated list of optional tool groups, installed at build time by `scripts/docker_system_tools.sh`. An empty list installs nothing, so the default image is unchanged.
+- Adds the `media` group: **ffmpeg** (convert, cut, transcode and inspect audio and video), **Node.js 24** with npm and npx (downloaded from nodejs.org and verified against the release's SHASUMS256.txt), and a pinned, checksum-verified **yt-dlp** binary for downloading media from supported sites.
+- ffmpeg is also used by the [spoken replies](../spoken-replies/) add-on when it is on `PATH`.
 
 ## Screenshots
 
 <!-- Screenshots will be added. -->
 
-
 ## Install
 
-This is a **Docker build extra**, not a patch. Add the following to your nanobot `Dockerfile` and rebuild:
+This add-on is a **patch series** (2 commits) plus one build argument.
 
-```dockerfile
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        ffmpeg \
-        nodejs \
-        npm \
-    && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir yt-dlp
-```
+| | |
+|---|---|
+| Pinned nanobot commit | [`a7c06ad33`](https://github.com/HKUDS/nanobot/commit/a7c06ad336fbadc7100c45dab7ebe361ecfaa51f) (12 Dec 2026) |
+| Patches | [`patches/`](patches/) — the `NANOBOT_SYSTEM_TOOLS` hook, the `media` group |
+| Image size | about +1 GB |
+| Architectures | amd64, arm64 (Node.js and yt-dlp downloads) |
 
-Then build and run as usual:
+1. Get nanobot at the pinned commit and apply the patches:
 
-```bash
-docker build -t nanobot:media .
-```
+   ```bash
+   git clone https://github.com/HKUDS/nanobot.git
+   cd nanobot
+   git checkout a7c06ad336fbadc7100c45dab7ebe361ecfaa51f
+   git am /path/to/nanobot-addons/addons/docker-media-tools/patches/*.patch
+   ```
 
-If your image already pins versions, keep your pins — the snippet is the minimal working set.
+2. Build the image with the `media` group and start it:
+
+   ```bash
+   NANOBOT_SYSTEM_TOOLS=media docker compose build
+   docker compose up -d
+   ```
+
+   The `docker-compose.yml` patch passes the variable through, so several groups can be combined: `NANOBOT_SYSTEM_TOOLS=media,office`.
+
+The first patch (`0001-build-docker-add-NANOBOT_SYSTEM_TOOLS-hook-for-optio.patch`, "build(docker): add NANOBOT_SYSTEM_TOOLS hook for optional shell tools") is the **same commit** as in the [browser live view](../browser-live-view/) and [office tools](../docker-office-tools/) add-ons. When you apply several of those add-ons, `git am` the shared hook patch once and skip the duplicate copy in the other folders.
+
+See [docs/install-patches.md](../../docs/install-patches.md) for updating and rollback.
+
+## Configuration
+
+None. The tools are present in the agent's shell at build time; there is no runtime setting.
+
+## Limits and security notes
+
+- yt-dlp is pinned in the image (`YT_DLP_VERSION` in `scripts/docker_system_tools.sh`): rebuild to update it, because `yt-dlp -U` cannot write `/usr/local/bin` as UID 1000.
+- For Node.js packages use `npx <pkg>` or a project-local install; `npm -g` cannot write to `/usr/local` as UID 1000.
+- An unknown group name fails the build instead of being ignored.
 
 ## Compatibility
 
-| nanobot image base | Status |
+| nanobot commit | Status |
 |---|---|
-| `<image:tag>` | Tested |
+| `a7c06ad33` (12 Dec 2026) | Tested |
+| v0.5.0 release | Not tested |
 
 ## Uninstall
 
-Remove the lines from your `Dockerfile` and rebuild. Nothing else changes — the extra does not touch config or data.
+Rebuild your image from the pristine upstream commit without these patches, as described in [../../docs/install-patches.md](../../docs/install-patches.md). The extra does not touch config or data.

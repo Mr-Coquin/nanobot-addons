@@ -17,8 +17,7 @@ SandBase as a provider in nanobot — through a **custom OpenAI-compatible conne
 
 <!-- Screenshots will be added. -->
 
-
-## Install
+## Install (recommended: config recipe)
 
 This is a **config recipe** — no patching, no rebuild:
 
@@ -34,12 +33,32 @@ This is a **config recipe** — no patching, no rebuild:
 
 The exact key names for custom connections follow the [upstream configuration docs — custom connection APIs](https://github.com/HKUDS/nanobot/blob/main/docs/configuration.md#custom-connection-apis). If your nanobot version expects different keys, check the linked docs and adjust the snippet — the structure is what matters.
 
+## Alternative: built-in provider patch
+
+If you prefer SandBase as a first-class provider, [`patches/0001-feat-providers-add-SandBase-gateway.patch`](patches/0001-feat-providers-add-SandBase-gateway.patch) (1 commit, pinned nanobot commit [`a7c06ad33`](https://github.com/HKUDS/nanobot/commit/a7c06ad336fbadc7100c45dab7ebe361ecfaa51f), 12 Dec 2026) registers it as a built-in gateway instead:
+
+- Adds a `sandbase` entry to the provider registry and `config.json` schema: OpenAI-compatible (Chat Completions and Responses), default base URL `https://api.sandbase.ai/v1`, API key from `SANDBASE_API_KEY` or `providers.sandbase.apiKey`.
+- Model IDs are passed through unchanged, including the `provider/model` path and `:free` variants such as `deepseek/deepseek-v4.1-flash:free`.
+- SandBase appears in **Settings → Models** next to the other API-key providers; after the key is saved, its model catalog can be loaded there (deferred until you search). The TUI catalog and the docs (provider table, "SandBase Gateway" section) are updated as well.
+
+Install it like any patch add-on — clone nanobot, check out the pinned commit, `git am` the patch, build and run — see [../../docs/install-patches.md](../../docs/install-patches.md). Then set `providers.sandbase.apiKey` (or `SANDBASE_API_KEY`) and pick a model.
+
+## Configuration
+
+For the recommended recipe, the blocks from [config.example.json](config.example.json) are the whole configuration: the `providers.sandbase` connection, a preset referencing it, and the `SANDBASE_API_KEY` environment variable.
+
+## Limits and security notes
+
+- The API key is a secret; keep it in the environment variable, not in `config.json`.
+- SandBase catalog model IDs carry no context lengths, so set `contextWindowTokens` yourself when you need a specific limit.
+
 ## Compatibility
 
 | nanobot commit / version | Status |
 |---|---|
-| v0.5.0 | Tested (Chat Completions) |
+| v0.5.0 | Tested (Chat Completions, config recipe) |
+| `a7c06ad33` (12 Dec 2026) | Patch series tested |
 
 ## Uninstall
 
-Remove the `sandbase` entry from `providers` and the preset from your `config.json`, then restart nanobot.
+For the config recipe, remove the `sandbase` entry from `providers` and the preset from your `config.json`, then restart nanobot. For the patch, rebuild your image from the pristine upstream commit without it, as described in [../../docs/install-patches.md](../../docs/install-patches.md).

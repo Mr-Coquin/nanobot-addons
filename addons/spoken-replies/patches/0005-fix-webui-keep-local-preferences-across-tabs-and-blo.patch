@@ -1,0 +1,94 @@
+From d65bba71a675c69694cadf151075b5636d53bbb3 Mon Sep 17 00:00:00 2001
+From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 23:59:23 +0200
+Subject: [PATCH 5/5] fix(webui): keep local preferences across tabs and
+ blocked storage
+
+A tab running an older build rewrote the stored preferences without
+the keys it did not know, so the read-aloud toggle snapped back on in
+every other tab. Writes now keep unknown keys, and when the browser
+refuses to store them the latest choice is kept in memory instead of
+reverting on the next focus or storage event.
+---
+ webui/src/lib/local-preferences.ts       | 18 ++++++++++++++++
+ webui/src/tests/speech-playback.test.tsx | 26 ++++++++++++++++++++++++
+ 2 files changed, 44 insertions(+)
+
+diff --git a/webui/src/lib/local-preferences.ts b/webui/src/lib/local-preferences.ts
+index 8165c799e..6dbc5a0dd 100644
+--- a/webui/src/lib/local-preferences.ts
++++ b/webui/src/lib/local-preferences.ts
+@@ -43,7 +43,13 @@ function normalizeFileEditDisplayMode(value: unknown): FileEditDisplayMode {
+   return value === "diff" || value === "collapsed_diff" ? value : "summary";
+ }
+ 
++// Browsers can refuse localStorage writes (private windows, in-app browsers,
++// blocked site data). Keep the latest choice in memory so a later re-read on
++// focus or storage events does not silently revert it.
++let unsavedPreferences: LocalPreferences | null = null;
++
+ export function readLocalPreferences(): LocalPreferences {
++  if (unsavedPreferences) return unsavedPreferences;
+   try {
+     const raw = window.localStorage.getItem(LOCAL_PREFS_STORAGE_KEY);
+     if (!raw) return DEFAULT_LOCAL_PREFS;
+@@ -72,12 +78,24 @@ export function readLocalPreferences(): LocalPreferences {
+ 
+ export function writeLocalPreferences(preferences: LocalPreferences): void {
+   try {
++    // Keep keys this build does not know: a tab running a newer build may have
++    // stored them, and dropping them would silently reset that tab's choices.
++    let stored: Record<string, unknown> = {};
++    try {
++      const parsed: unknown = JSON.parse(window.localStorage.getItem(LOCAL_PREFS_STORAGE_KEY) ?? "{}");
++      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) stored = parsed as Record<string, unknown>;
++    } catch {
++      stored = {};
++    }
+     window.localStorage.setItem(LOCAL_PREFS_STORAGE_KEY, JSON.stringify({
++      ...stored,
+       schemaVersion: LOCAL_PREFS_SCHEMA_VERSION,
+       ...preferences,
+     }));
++    unsavedPreferences = null;
+   } catch {
+     // Browser-only preferences should never block settings.
++    unsavedPreferences = preferences;
+   }
+   window.dispatchEvent(new CustomEvent<LocalPreferences>(
+     LOCAL_PREFS_CHANGED_EVENT,
+diff --git a/webui/src/tests/speech-playback.test.tsx b/webui/src/tests/speech-playback.test.tsx
+index 663cec375..c4a5c8f7f 100644
+--- a/webui/src/tests/speech-playback.test.tsx
++++ b/webui/src/tests/speech-playback.test.tsx
+@@ -355,4 +355,30 @@ describe("speech playback", () => {
+     expect(speechChunks("Short.", 1500)).toEqual(["Short."]);
+     expect(speechChunks("   ", 1500)).toEqual([]);
+   });
++
++  it("keeps the toggle choice when the browser refuses to store it", async () => {
++    const { readLocalPreferences, writeLocalPreferences } = await import("@/lib/local-preferences");
++    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
++      throw new DOMException("blocked", "SecurityError");
++    });
++    try {
++      writeLocalPreferences({ ...readLocalPreferences(), speechReadAloud: false });
++      expect(readLocalPreferences().speechReadAloud).toBe(false);
++    } finally {
++      setItem.mockRestore();
++      writeLocalPreferences({ ...readLocalPreferences(), speechReadAloud: null });
++    }
++    expect(readLocalPreferences().speechReadAloud).toBeNull();
++  });
++
++  it("keeps preference keys written by another build", async () => {
++    const { readLocalPreferences, writeLocalPreferences } = await import("@/lib/local-preferences");
++    const key = "nanobot-webui.settings-preferences";
++    window.localStorage.setItem(key, JSON.stringify({ schemaVersion: 1, futureSetting: "kept" }));
++    writeLocalPreferences({ ...readLocalPreferences(), speechReadAloud: false });
++    const stored = JSON.parse(window.localStorage.getItem(key) ?? "{}") as Record<string, unknown>;
++    expect(stored.futureSetting).toBe("kept");
++    expect(stored.speechReadAloud).toBe(false);
++    window.localStorage.removeItem(key);
++  });
+ });

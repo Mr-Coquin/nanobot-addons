@@ -8,44 +8,64 @@ A Docker build extra that puts headless LibreOffice and a set of fonts inside yo
 
 ## What it does
 
-- Adds **headless LibreOffice** — convert docx/xlsx/pptx to PDF, text and other formats from the command line.
-- Adds a **font pack** so converted PDFs look right instead of falling back to tofu boxes.
-- Pairs with the [document preview](../document-preview/) add-on, which needs conversion support in the image.
-- Pure build-time extra: no nanobot code is patched.
+- Adds a `NANOBOT_SYSTEM_TOOLS` build argument to the nanobot Dockerfile: a comma-separated list of optional tool groups, installed at build time by `scripts/docker_system_tools.sh`. An empty list installs nothing, so the default image is unchanged.
+- Adds the `office` group: headless LibreOffice Writer, Calc and Impress (the `-nogui` variants, no Java, no X11/GTK) with fonts covering Latin, Cyrillic and Greek — DejaVu, Liberation 2, and Carlito/Caladea, which are metric-compatible with Calibri/Cambria.
+- The agent converts documents from the shell, for example `soffice --headless --convert-to pdf --outdir out/ file.docx`; the [document preview](../document-preview/) add-on uses the same binary in the WebUI.
 
 ## Screenshots
 
 <!-- Screenshots will be added. -->
 
-
 ## Install
 
-This is a **Docker build extra**, not a patch. Add the following to your nanobot `Dockerfile` and rebuild:
+This add-on is a **patch series** (2 commits) plus one build argument.
 
-```dockerfile
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        libreoffice \
-        libreoffice-core \
-        fonts-liberation \
-        fonts-noto-cjk \
-        fonts-dejavu \
-    && rm -rf /var/lib/apt/lists/*
-```
+| | |
+|---|---|
+| Pinned nanobot commit | [`a7c06ad33`](https://github.com/HKUDS/nanobot/commit/a7c06ad336fbadc7100c45dab7ebe361ecfaa51f) (12 Dec 2026) |
+| Patches | [`patches/`](patches/) — the `NANOBOT_SYSTEM_TOOLS` hook, the `office` group |
+| Image size | about +600 MB |
 
-Then build and run as usual:
+1. Get nanobot at the pinned commit and apply the patches:
 
-```bash
-docker build -t nanobot:office .
-```
+   ```bash
+   git clone https://github.com/HKUDS/nanobot.git
+   cd nanobot
+   git checkout a7c06ad336fbadc7100c45dab7ebe361ecfaa51f
+   git am /path/to/nanobot-addons/addons/docker-office-tools/patches/*.patch
+   ```
 
-Trim the font list to the scripts you actually need — the CJK fonts are the largest part of the package.
+2. Build the image with the `office` group and start it:
+
+   ```bash
+   NANOBOT_SYSTEM_TOOLS=office docker compose build
+   docker compose up -d
+   ```
+
+   The `docker-compose.yml` patch passes the variable through, so several groups can be combined: `NANOBOT_SYSTEM_TOOLS=media,office`.
+
+The first patch (`0001-build-docker-add-NANOBOT_SYSTEM_TOOLS-hook-for-optio.patch`, "build(docker): add NANOBOT_SYSTEM_TOOLS hook for optional shell tools") is the **same commit** as in the [browser live view](../browser-live-view/) and [media tools](../docker-media-tools/) add-ons. When you apply several of those add-ons, `git am` the shared hook patch once and skip the duplicate copy in the other folders.
+
+See [docs/install-patches.md](../../docs/install-patches.md) for updating and rollback.
+
+## Configuration
+
+None. The tools are present in the agent's shell at build time; there is no runtime setting.
+
+## Limits and security notes
+
+- LibreOffice keeps its user profile under `$HOME`, which must be writable by UID 1000; the image sets `HOME=/home/nanobot`.
+- Run concurrent conversions with separate profiles (`-env:UserInstallation=file:///tmp/lo-$$`), otherwise they can block or fail.
+- Fonts cover Latin, Cyrillic and Greek out of the box; for Chinese, Japanese or Korean add `fonts-noto-cjk` to the `office` branch of `scripts/docker_system_tools.sh` and rebuild.
+- An unknown group name fails the build instead of being ignored.
 
 ## Compatibility
 
-| nanobot image base | Status |
+| nanobot commit | Status |
 |---|---|
-| `<image:tag>` | Tested |
+| `a7c06ad33` (12 Dec 2026) | Tested |
+| v0.5.0 release | Not tested |
 
 ## Uninstall
 
-Remove the lines from your `Dockerfile` and rebuild. The extra does not touch config or data.
+Rebuild your image from the pristine upstream commit without these patches, as described in [../../docs/install-patches.md](../../docs/install-patches.md). The extra does not touch config or data.

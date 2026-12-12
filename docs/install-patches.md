@@ -20,7 +20,7 @@ Each patch add-on keeps its patch series in `patches/` inside its folder:
 git am /path/to/nanobot-addons/addons/<add-on>/patches/*.patch
 ```
 
-`git am` applies the commits in order and keeps authorship and commit messages. To apply several add-ons, repeat the command for each folder — the add-ons are kept independent, so order does not matter unless noted in the add-on's README.
+`git am` applies the commits in order and keeps authorship and commit messages. To apply several add-ons, repeat the command for each folder. Each add-on is tested on its own: add-ons that touch the same files (for example the Docker tool groups, or the WebUI thread header) can conflict when combined, and some share a first patch (the `NANOBOT_SYSTEM_TOOLS` hook) that must be applied only once. If `git am` stops on a conflict, resolve it, `git add` the files and run `git am --continue`.
 
 If `git am` fails partway, run `git am --abort` and check that your base commit matches the pinned one.
 

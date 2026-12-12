@@ -1,0 +1,483 @@
+From c14b17ed654d7447071e6e922136c62fec45cda6 Mon Sep 17 00:00:00 2001
+From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 18:35:32 +0200
+Subject: [PATCH] feat(providers): add SandBase gateway
+
+SandBase serves an OpenAI-compatible API at https://api.sandbase.ai/v1
+(Chat Completions and Responses) with namespaced model IDs, including
+:free variants. Register it as a built-in gateway with WebUI and TUI
+catalog entries, docs and tests.
+---
+ docs/configuration.md                         |   1 +
+ docs/providers.md                             |  33 +++++
+ .../websocket/tests/test_websocket_channel.py |   4 +
+ nanobot/config/schema.py                      |   1 +
+ nanobot/providers/registry.py                 |  10 ++
+ tests/providers/test_sandbase_provider.py     | 133 ++++++++++++++++++
+ tests/webui/test_settings_api.py              |  16 ++-
+ tui/src/views/config/provider-catalog.ts      |   1 +
+ .../settings/shared/ModelControls.tsx         |   1 +
+ webui/src/lib/provider-brand.ts               |   1 +
+ webui/src/lib/provider-icons.ts               |   1 +
+ webui/src/tests/provider-brand.test.ts        |   1 +
+ webui/src/tests/provider-icon.test.tsx        |   2 +-
+ webui/src/tests/settings-models.test.tsx      |  53 +++++++
+ webui/src/tests/settings-providers.test.tsx   |   3 +-
+ 15 files changed, 257 insertions(+), 4 deletions(-)
+ create mode 100644 tests/providers/test_sandbase_provider.py
+
+diff --git a/docs/configuration.md b/docs/configuration.md
+index e1916ec7e..c12f07c25 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -320,6 +320,7 @@ A Base URL is the service address nanobot sends model requests to. Change it onl
+ |----------|---------|-------------|
+ | `custom` | Any OpenAI-compatible endpoint | — |
+ | `openrouter` | LLM gateway for hosted model families + Voice transcription (STT models) | [openrouter.ai](https://openrouter.ai) |
++| `sandbase` | LLM gateway for SandBase's OpenAI-compatible model catalog | [sandbase.ai/console](https://www.sandbase.ai/console) |
+ | `edenai` | LLM gateway for Eden AI's OpenAI-compatible model catalog | [app.edenai.run](https://app.edenai.run/) |
+ | `aimlapi_gateway` | LLM gateway for AI/ML API's OpenAI-compatible chat models | [aimlapi.com](https://aimlapi.com) |
+ | `opencode` | LLM gateway (OpenCode Zen coding-agent models) | [opencode.ai/docs/zen](https://opencode.ai/docs/zen/) |
+diff --git a/docs/providers.md b/docs/providers.md
+index ad521a5c5..6924899e8 100644
+--- a/docs/providers.md
++++ b/docs/providers.md
+@@ -177,6 +177,39 @@ Chat Completions-compatible OpenRouter [server tools](https://openrouter.ai/docs
+ 
+ Use the model ID exactly as OrcaRouter lists it. `orcarouter/auto` routes to a suitable upstream automatically; explicit IDs such as `anthropic/claude-sonnet-4.6` or `openai/gpt-5` are also accepted. OrcaRouter API keys start with `sk-orca-`. The WebUI can load the account's model catalog after the API key is saved under **Settings → Models**.
+ 
++### SandBase Gateway
++
++[SandBase](https://www.sandbase.ai) is an AI agent infrastructure platform whose OpenAI-compatible API (Chat Completions and Responses) is served at `https://api.sandbase.ai/v1`. Configure the built-in `sandbase` provider and use a model ID from its catalog:
++
++<details>
++<summary>Manual configuration</summary>
++
++```json
++{
++  "providers": {
++    "sandbase": {
++      "apiKey": "${SANDBASE_API_KEY}"
++    }
++  },
++  "modelPresets": {
++    "primary": {
++      "provider": "sandbase",
++      "model": "deepseek/deepseek-v4.1-flash",
++      "maxTokens": 8192
++    }
++  },
++  "agents": {
++    "defaults": {
++      "modelPreset": "primary"
++    }
++  }
++}
++```
++
++</details>
++
++Nanobot sends the model ID unchanged, including its `provider/` path and any `:free` suffix, such as `deepseek/deepseek-v4.1-flash:free`. Usage is pay per use apart from those `:free` variants. Create keys in the [SandBase console](https://www.sandbase.ai/console) under **Developer → API Keys**; they start with `sk-`. The WebUI can load the account's model catalog after the API key is saved under **Settings → Models**. That catalog lists model IDs without context lengths, so set `contextWindowTokens` yourself when you need a specific limit.
++
+ ### Eden AI Gateway
+ 
+ Eden AI exposes an OpenAI-compatible chat-completions endpoint at `https://api.edenai.run/v3`. Configure the built-in `edenai` provider and use the full `provider/model` identifier listed by Eden AI:
+diff --git a/nanobot/channels/websocket/tests/test_websocket_channel.py b/nanobot/channels/websocket/tests/test_websocket_channel.py
+index f15ee5d50..714db80ae 100644
+--- a/nanobot/channels/websocket/tests/test_websocket_channel.py
++++ b/nanobot/channels/websocket/tests/test_websocket_channel.py
+@@ -3870,6 +3870,10 @@ async def test_settings_api_returns_safe_subset_and_updates_whitelist(
+         assert providers["orcarouter"]["configured"] is False
+         assert providers["orcarouter"]["api_key_required"] is True
+         assert providers["orcarouter"]["default_api_base"] == "https://api.orcarouter.ai/v1"
++        assert providers["sandbase"]["label"] == "SandBase"
++        assert providers["sandbase"]["configured"] is False
++        assert providers["sandbase"]["api_key_required"] is True
++        assert providers["sandbase"]["default_api_base"] == "https://api.sandbase.ai/v1"
+         assert providers["skywork"]["label"] == "Skywork"
+         assert providers["skywork"]["default_api_base"] == "https://api.apifree.ai/agent/v1"
+         assert providers["ant_ling"]["label"] == "Ant Ling"
+diff --git a/nanobot/config/schema.py b/nanobot/config/schema.py
+index 4a502803e..6c4380cf8 100644
+--- a/nanobot/config/schema.py
++++ b/nanobot/config/schema.py
+@@ -352,6 +352,7 @@ class ProvidersConfig(Base):
+     openai: ProviderConfig = Field(default_factory=ProviderConfig)
+     openrouter: ProviderConfig = Field(default_factory=ProviderConfig)
+     orcarouter: ProviderConfig = Field(default_factory=ProviderConfig)
++    sandbase: ProviderConfig = Field(default_factory=ProviderConfig)
+     shengsuanyun: ProviderConfig = Field(default_factory=ProviderConfig)
+     assemblyai: ProviderConfig = Field(default_factory=ProviderConfig)
+     huggingface: ProviderConfig = Field(default_factory=ProviderConfig)
+diff --git a/nanobot/providers/registry.py b/nanobot/providers/registry.py
+index 24ec82794..b3ac89cb7 100644
+--- a/nanobot/providers/registry.py
++++ b/nanobot/providers/registry.py
+@@ -301,6 +301,16 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
+         detect_by_base_keyword="orcarouter",
+         default_api_base="https://api.orcarouter.ai/v1",
+     ),
++    # SandBase: OpenAI-compatible agent infrastructure gateway. Catalog IDs keep their
++    # "provider/model" path and ":free" suffix.
++    _openai_gateway(
++        name="sandbase",
++        keywords=("sandbase",),
++        env_key="SANDBASE_API_KEY",
++        display_name="SandBase",
++        detect_by_base_keyword="sandbase",
++        default_api_base="https://api.sandbase.ai/v1",
++    ),
+     _openai_gateway(
+         name="shengsuanyun",
+         keywords=("shengsuanyun",),
+diff --git a/tests/providers/test_sandbase_provider.py b/tests/providers/test_sandbase_provider.py
+new file mode 100644
+index 000000000..5eb673de3
+--- /dev/null
++++ b/tests/providers/test_sandbase_provider.py
+@@ -0,0 +1,133 @@
++import json
++from unittest.mock import patch
++
++import httpx
++import pytest
++from openai import AsyncOpenAI
++
++from nanobot.config.schema import Config, ProvidersConfig
++from nanobot.providers.factory import make_provider
++from nanobot.providers.openai_compat_provider import OpenAICompatProvider
++from nanobot.providers.registry import PROVIDERS, find_by_name
++
++
++def test_sandbase_config_field_exists() -> None:
++    config = ProvidersConfig()
++
++    assert hasattr(config, "sandbase")
++
++
++def test_sandbase_provider_in_registry() -> None:
++    specs = {spec.name: spec for spec in PROVIDERS}
++
++    assert "sandbase" in specs
++    sandbase = specs["sandbase"]
++    assert sandbase.backend == "openai_compat"
++    assert sandbase.env_key == "SANDBASE_API_KEY"
++    assert sandbase.display_name == "SandBase"
++    assert sandbase.is_gateway is True
++    assert sandbase.detect_by_base_keyword == "sandbase"
++    assert sandbase.default_api_base == "https://api.sandbase.ai/v1"
++    assert sandbase.strip_model_prefix is False
++    # SandBase documents chat/completions only; do not offer its Anthropic-compatible
++    # /v1/messages endpoint or an undocumented Responses surface.
++    assert sandbase.request_apis == ("chat_completions", "responses")
++
++
++def test_sandbase_forced_provider_uses_default_api_base() -> None:
++    config = Config.model_validate({
++        "providers": {
++            "sandbase": {
++                "apiKey": "sk-sandbase-test-key",
++            },
++        },
++        "agents": {
++            "defaults": {
++                "model": "deepseek/deepseek-v4.1-flash",
++                "provider": "sandbase",
++            },
++        },
++    })
++
++    model = "deepseek/deepseek-v4.1-flash"
++    assert config.get_provider_name(model) == "sandbase"
++    assert config.get_api_key(model) == "sk-sandbase-test-key"
++    assert config.get_api_base(model) == "https://api.sandbase.ai/v1"
++
++
++def test_sandbase_gateway_routes_catalog_model_when_configured() -> None:
++    config = Config.model_validate({
++        "providers": {
++            "sandbase": {
++                "apiKey": "sk-sandbase-test-key",
++            },
++        },
++        "agents": {
++            "defaults": {
++                "model": "deepseek/deepseek-v4.1-flash",
++            },
++        },
++    })
++
++    model = "deepseek/deepseek-v4.1-flash"
++    assert config.get_provider_name(model) == "sandbase"
++    assert config.get_api_key(model) == "sk-sandbase-test-key"
++    assert config.get_api_base(model) == "https://api.sandbase.ai/v1"
++
++
++@pytest.mark.parametrize("model", [
++    "deepseek/deepseek-v4.1-flash",
++    "deepseek/deepseek-v4.1-flash:free",
++])
++def test_sandbase_preserves_namespaced_model_id(model: str) -> None:
++    spec = find_by_name("sandbase")
++    with patch("nanobot.providers.openai_compat_provider.AsyncOpenAI"):
++        provider = OpenAICompatProvider(
++            api_key="sk-sandbase-test-key",
++            default_model=model,
++            spec=spec,
++        )
++
++    kwargs = provider._build_kwargs(
++        messages=[{"role": "user", "content": "hi"}],
++        tools=None,
++        model=model,
++        max_tokens=1024,
++        temperature=0.7,
++        reasoning_effort=None,
++        tool_choice=None,
++    )
++
++    assert kwargs["model"] == model
++    assert kwargs["max_tokens"] == 1024
++    assert "max_completion_tokens" not in kwargs
++
++
++async def test_sandbase_chat_sends_bearer_key_and_full_model_id() -> None:
++    config = Config.model_validate({
++        "providers": {"sandbase": {"apiKey": "sk-sandbase-test-key"}},
++        "agents": {
++            "defaults": {"provider": "sandbase", "model": "deepseek/deepseek-v4.1-flash:free"},
++        },
++    })
++    requests = []
++
++    def handler(request: httpx.Request) -> httpx.Response:
++        requests.append(request)
++        assert json.loads(request.content)["model"] == "deepseek/deepseek-v4.1-flash:free"
++        assert request.headers["Authorization"] == "Bearer sk-sandbase-test-key"
++        return httpx.Response(200, json={
++            "id": "test", "object": "chat.completion", "created": 0,
++            "model": "deepseek/deepseek-v4.1-flash:free",
++            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "OK"}}],
++        })
++
++    provider = make_provider(config)
++    assert isinstance(provider, OpenAICompatProvider)
++    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
++        provider._client = AsyncOpenAI(
++            api_key="sk-sandbase-test-key", base_url=provider._effective_base, http_client=http,
++        )
++        result = await provider.chat([{"role": "user", "content": "Hello"}])
++        assert result.content == "OK"
++    assert str(requests[0].url) == "https://api.sandbase.ai/v1/chat/completions"
+diff --git a/tests/webui/test_settings_api.py b/tests/webui/test_settings_api.py
+index 4ec332e09..de40221b0 100644
+--- a/tests/webui/test_settings_api.py
++++ b/tests/webui/test_settings_api.py
+@@ -112,6 +112,7 @@ def test_settings_payload_docs_capabilities_catalog_kinds_and_errors(
+     assert model_catalog_kind(find_by_name("anthropic")) == "unsupported"
+     assert model_catalog_kind(find_by_name("openrouter")) == "catalog"
+     assert model_catalog_kind(find_by_name("orcarouter")) == "catalog"
++    assert model_catalog_kind(find_by_name("sandbase")) == "catalog"
+     assert model_catalog_kind(find_by_name("openai_codex")) == "hybrid"
+     assert model_catalog_kind(find_by_name("xai_grok")) == "hybrid"
+     assert model_catalog_kind(find_by_name("github_copilot")) == "hybrid"
+@@ -199,11 +200,12 @@ def test_settings_payload_exposes_builtin_oauth_and_azure_providers(
+     tmp_path: Path,
+     monkeypatch: pytest.MonkeyPatch,
+ ) -> None:
+-    # Eden AI and OrcaRouter provider metadata
++    # Eden AI, OrcaRouter, and SandBase provider metadata
+     with monkeypatch.context() as mp:
+         config = Config()
+         config.providers.edenai.api_key = "eden-test-key"
+         config.providers.orcarouter.api_key = "sk-orca-test"
++        config.providers.sandbase.api_key = "sk-sandbase-test"
+         _use_config(tmp_path, mp, "builtin_catalogs", config)
+ 
+         payload = settings_payload()
+@@ -222,6 +224,13 @@ def test_settings_payload_exposes_builtin_oauth_and_azure_providers(
+         assert orcarouter["model_catalog"] == "catalog"
+         assert orcarouter["model_selectable"] is True
+ 
++        sandbase = providers["sandbase"]
++        assert sandbase["label"] == "SandBase"
++        assert sandbase["configured"] is True
++        assert sandbase["default_api_base"] == "https://api.sandbase.ai/v1"
++        assert sandbase["model_catalog"] == "catalog"
++        assert sandbase["model_selectable"] is True
++
+     # OAuth provider status
+     with monkeypatch.context() as mp:
+         _use_config(tmp_path, mp, "oauth_status")
+@@ -2246,9 +2255,12 @@ def test_provider_models_payload_http_endpoints_and_filtering(
+         assert payload["catalog_kind"] == "catalog"
+         assert payload["models"] == []
+ 
+-    # Router catalogs (orcarouter & shengsuanyun)
++    # Router catalogs (orcarouter, sandbase & shengsuanyun)
+     for provider, api_base, models in (
+         ("orcarouter", "https://api.orcarouter.ai/v1", ["orcarouter/auto", "anthropic/claude-sonnet-4.6"]),
++        ("sandbase", "https://api.sandbase.ai/v1", [
++            "deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash:free",
++        ]),
+         ("shengsuanyun", "https://router.shengsuanyun.com/api/v1", ["deepseek/deepseek-v4-flash"]),
+     ):
+         with monkeypatch.context() as mp:
+diff --git a/tui/src/views/config/provider-catalog.ts b/tui/src/views/config/provider-catalog.ts
+index e45f759d7..2a607310f 100644
+--- a/tui/src/views/config/provider-catalog.ts
++++ b/tui/src/views/config/provider-catalog.ts
+@@ -55,6 +55,7 @@ export const DEFERRED_MODEL_LIST_PROVIDERS = new Set([
+   "novita",
+   "openrouter",
+   "orcarouter",
++  "sandbase",
+   "siliconflow",
+   "volcengine",
+   "volcengine_coding_plan",
+diff --git a/webui/src/components/settings/shared/ModelControls.tsx b/webui/src/components/settings/shared/ModelControls.tsx
+index 6c72fcd9e..97e76b18e 100644
+--- a/webui/src/components/settings/shared/ModelControls.tsx
++++ b/webui/src/components/settings/shared/ModelControls.tsx
+@@ -29,6 +29,7 @@ const DEFERRED_MODEL_LIST_PROVIDERS = new Set([
+   "novita",
+   "openrouter",
+   "orcarouter",
++  "sandbase",
+   "siliconflow",
+   "volcengine",
+   "volcengine_coding_plan",
+diff --git a/webui/src/lib/provider-brand.ts b/webui/src/lib/provider-brand.ts
+index b6253ad51..242099cc1 100644
+--- a/webui/src/lib/provider-brand.ts
++++ b/webui/src/lib/provider-brand.ts
+@@ -218,6 +218,7 @@ const PROVIDER_BRANDS: Record<string, ProviderBrand> = {
+   orcarouter: brand("orcarouter.ai", "#111827", "OR"),
+   ovms: brand("openvino.ai", "#0071C5", "OV"),
+   qianfan: brand("cloud.baidu.com", "#2932E1", "QF"),
++  sandbase: brand("sandbase.ai", "#111827", "SB"),
+   // Its landing page redirects without an icon; favicon proxies return their own placeholder.
+   searxng: {
+     logoUrl: "https://raw.githubusercontent.com/searxng/searxng/master/searx/static/themes/simple/img/favicon.svg",
+diff --git a/webui/src/lib/provider-icons.ts b/webui/src/lib/provider-icons.ts
+index d36bb38d9..96e6933d8 100644
+--- a/webui/src/lib/provider-icons.ts
++++ b/webui/src/lib/provider-icons.ts
+@@ -22,6 +22,7 @@ export const PROVIDER_ICONS: Record<string, IconComponent> = {
+   custom: Hexagon,
+   openrouter: Sparkles,
+   orcarouter: Sparkles,
++  sandbase: Sparkles,
+   skywork: Sparkles,
+   aihubmix: Triangle,
+   aimlapi_gateway: Sparkles,
+diff --git a/webui/src/tests/provider-brand.test.ts b/webui/src/tests/provider-brand.test.ts
+index 11f894578..7eb19e68e 100644
+--- a/webui/src/tests/provider-brand.test.ts
++++ b/webui/src/tests/provider-brand.test.ts
+@@ -64,6 +64,7 @@ describe("provider brand logos", () => {
+       ["assemblyai", "assemblyai.com", "AA"],
+       ["bocha", "bochaai.com", "B"],
+       ["keenable", "keenable.ai", "K"],
++      ["sandbase", "sandbase.ai", "SB"],
+     ] as const) {
+       const brand = providerBrand(provider);
+       expect(brand?.logoUrls, provider).toContain(`https://${domain}/favicon.ico`);
+diff --git a/webui/src/tests/provider-icon.test.tsx b/webui/src/tests/provider-icon.test.tsx
+index 02dfdea51..f029d3502 100644
+--- a/webui/src/tests/provider-icon.test.tsx
++++ b/webui/src/tests/provider-icon.test.tsx
+@@ -17,7 +17,7 @@ describe("settings provider icons", () => {
+   it("shows inset brand logos on a single white tile after loading", () => {
+     const providers = [
+       "openai_codex", "anthropic", "deepseek", "gemini", "xai_grok", "longcat", "openrouter", "github_copilot",
+-      "aimlapi_gateway", "edenai", "opencode", "opencode_zen", "opencode_go", "kimi_coding",
++      "aimlapi_gateway", "edenai", "opencode", "opencode_zen", "opencode_go", "kimi_coding", "sandbase",
+     ];
+     for (const provider of providers) {
+       __clearLogoFallbackCacheForTests();
+diff --git a/webui/src/tests/settings-models.test.tsx b/webui/src/tests/settings-models.test.tsx
+index 907dc5619..307b0c0cc 100644
+--- a/webui/src/tests/settings-models.test.tsx
++++ b/webui/src/tests/settings-models.test.tsx
+@@ -1626,6 +1626,59 @@ describe("Settings models", () => {
+     );
+   });
+ 
++  it("defers the SandBase catalog until search and keeps namespaced free model IDs", async () => {
++    const base = settingsPayload();
++    const payload: SettingsPayload = {
++      ...base,
++      agent: {
++        ...base.agent,
++        model: "deepseek/deepseek-v4.1-flash",
++        provider: "sandbase",
++        resolved_provider: "sandbase",
++      },
++      model_presets: [{
++        ...base.model_presets[0],
++        model: "deepseek/deepseek-v4.1-flash",
++        provider: "sandbase",
++        resolved_provider: "sandbase",
++      }],
++      providers: [{
++        name: "sandbase", label: "SandBase", configured: true, auth_type: "api_key",
++        api_key_required: true, api_key_hint: "sk-s••••test", api_base: null,
++        default_api_base: "https://api.sandbase.ai/v1", model_catalog: "catalog",
++      }],
++    };
++    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
++      const url = String(input);
++      if (url === "/api/settings") return jsonResponse(payload);
++      if (url === "/api/settings/cli-apps") return jsonResponse({ apps: [], installed_count: 0 });
++      if (url === "/api/settings/mcp-presets") return jsonResponse({ presets: [], installed_count: 0 });
++      if (url === "/api/settings/provider-models?provider=sandbase") {
++        return jsonResponse({
++          provider: "sandbase", label: "SandBase", status: "available", catalog_kind: "catalog",
++          models: [
++            { id: "deepseek/deepseek-v4.1-flash", owned_by: "deepseek" },
++            { id: "deepseek/deepseek-v4.1-flash:free", owned_by: "deepseek" },
++          ],
++          model_count: 2, fetched_at: 1,
++        });
++      }
++      return { ok: false, status: 404, json: async () => ({}) } as Response;
++    });
++    vi.stubGlobal("fetch", fetchMock);
++    renderSettingsView({ initialSection: "models" });
++    await togglePresetEditor();
++    await openModelPicker();
++    expect(await screen.findByText("Search this provider’s model catalog.")).toBeInTheDocument();
++    expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith("/api/settings/provider-models"))).toBe(false);
++    fireEvent.change(screen.getByPlaceholderText("Choose model"), { target: { value: "flash" } });
++    expect(await screen.findByText("deepseek/deepseek-v4.1-flash:free")).toBeInTheDocument();
++    expect(fetchMock).toHaveBeenCalledWith(
++      "/api/settings/provider-models?provider=sandbase",
++      expect.objectContaining({ headers: { Authorization: "Bearer tok" } }),
++    );
++  });
++
+   it("loads curated builtin and hybrid online catalogs for configured OAuth providers", async () => {
+     // Curated builtin catalog.
+     {
+diff --git a/webui/src/tests/settings-providers.test.tsx b/webui/src/tests/settings-providers.test.tsx
+index 6ae4f9772..2e93439c3 100644
+--- a/webui/src/tests/settings-providers.test.tsx
++++ b/webui/src/tests/settings-providers.test.tsx
+@@ -1121,6 +1121,7 @@ describe("Settings providers", () => {
+     orderPayload.providers = [
+       { name: "orcarouter", label: "OrcaRouter", configured: false, auth_type: "api_key", model_catalog: "catalog" },
+       { name: "edenai", label: "Eden AI", configured: false, auth_type: "api_key", model_catalog: "catalog" },
++      { name: "sandbase", label: "SandBase", configured: false, auth_type: "api_key", model_catalog: "catalog" },
+       { name: "openrouter", label: "OpenRouter", configured: false, auth_type: "api_key", model_catalog: "catalog" },
+       { name: "anthropic", label: "Anthropic", configured: false, auth_type: "api_key", model_catalog: "unsupported" },
+       { name: "openai", label: "OpenAI", configured: false, auth_type: "api_key", api_key_required: true, default_api_base: "https://api.openai.com/v1", model_catalog: "official" },
+@@ -1145,7 +1146,7 @@ describe("Settings providers", () => {
+     const apiKeyGroup = screen.getByRole("group", { name: "API Key" });
+     const apiKeyLabels = within(apiKeyGroup).getAllByRole("option").map((el) => el.getAttribute("aria-label"));
+     expect(apiKeyLabels.slice(0, 5)).toEqual(["OpenAI", "Anthropic", "Gemini", "DeepSeek", "OpenRouter"]);
+-    expect(apiKeyLabels.slice(5)).toEqual(["OrcaRouter", "Eden AI"]);
++    expect(apiKeyLabels.slice(5)).toEqual(["OrcaRouter", "Eden AI", "SandBase"]);
+ 
+     const localGroup = screen.getByRole("group", { name: "Local" });
+     const localLabels = within(localGroup).getAllByRole("option").map((el) => el.getAttribute("aria-label"));

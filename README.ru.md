@@ -35,17 +35,17 @@
 
 ## Каталог
 
-| | Дополнение | Вид | Статус в апстриме | Описание |
-|---|---|---|---|---|
-| 📁 | [Файловый менеджер](addons/file-manager/) | Патч | [![обсуждается](https://img.shields.io/badge/status-under_discussion-yellow.svg)](https://github.com/HKUDS/nanobot/issues/6822) | Просмотр, скачивание и загрузка файлов рабочей папки чата из WebUI. Создание/переименование/перемещение/редактирование/удаление в корзину — опциональные переключатели в настройках, по умолчанию выключены. |
-| 🔊 | [Голосовые ответы (TTS)](addons/spoken-replies/) | Патч | [![предложено](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7217) | Голосовые ответы в Telegram и в WebUI. |
-| 📄 | [Просмотр документов](addons/document-preview/) | Патч | [![предложено](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7218) | Полноформатный просмотр PDF и документов Office в WebUI. |
-| 🖥️ | [Живой просмотр браузера](addons/browser-live-view/) | Патч (позже: контейнер-компаньон) | [![отклонено в апстриме](https://img.shields.io/badge/status-declined_upstream-red.svg)](https://github.com/HKUDS/nanobot/issues/7216) | Наблюдать за браузером агента и перехватывать управление для входов и 2FA. |
-| 🎬 | [Медиа-инструменты для Docker](addons/docker-media-tools/) | Дополнение для сборки | [![предложено](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7214) | ffmpeg, Node.js и yt-dlp внутри вашего образа nanobot. |
-| 📑 | [Офисные инструменты для Docker](addons/docker-office-tools/) | Дополнение для сборки | [![предложено](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7215) | Headless LibreOffice и шрифты внутри вашего образа nanobot. |
-| 🔌 | [Подключение SandBase](addons/sandbase-connection/) | Конфигурационный рецепт | [![отклонено в апстриме](https://img.shields.io/badge/status-declined_upstream-red.svg)](https://github.com/HKUDS/nanobot/issues/7219) | SandBase через кастомное OpenAI-совместимое подключение, без изменений кода. |
-| 🤫 | [Молчаливые cron-ответы](addons/silent-cron-replies/) | Патч | [![ещё не предложено](https://img.shields.io/badge/status-not_proposed_yet-lightgrey.svg)](#) | Планируемые проверки, которые молчат, когда докладывать нечего (`NO_REPLY`). |
-| 🧩 | [Внешние приложения в WebUI](addons/external-apps/) | Патч | [![запланировано](https://img.shields.io/badge/status-planned-lightgrey.svg)](#) | Показ любого веб-приложения (просмотр браузера, n8n, дашборды) внутри WebUI, настраивается в настройках. |
+| | Дополнение | Вид | Установка | Статус в апстриме | Описание |
+|---|---|---|---|---|---|
+| 📁 | [Файловый менеджер](addons/file-manager/) | Патч | ⏳ скоро | [![обсуждается](https://img.shields.io/badge/status-under_discussion-yellow.svg)](https://github.com/HKUDS/nanobot/issues/6822) | Просмотр, скачивание и загрузка файлов рабочей папки чата из WebUI. Создание/переименование/перемещение/редактирование/удаление в корзину — опциональные переключатели в настройках, по умолчанию выключены. |
+| 🔊 | [Голосовые ответы (TTS)](addons/spoken-replies/) | Патч | ✅ | [![предложено](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7217) | Голосовые ответы в Telegram и в WebUI. |
+| 📄 | [Просмотр документов](addons/document-preview/) | Патч | ✅ | [![предложено](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7218) | Полноформатный просмотр PDF и документов Office в WebUI. |
+| 🖥️ | [Живой просмотр браузера](addons/browser-live-view/) | Патч (позже: контейнер-компаньон) | ✅ | [![отклонено в апстриме](https://img.shields.io/badge/status-declined_upstream-red.svg)](https://github.com/HKUDS/nanobot/issues/7216) | Наблюдать за браузером агента и перехватывать управление для входов и 2FA. |
+| 🎬 | [Медиа-инструменты для Docker](addons/docker-media-tools/) | Дополнение для сборки | ✅ | [![предложено](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7214) | ffmpeg, Node.js и yt-dlp внутри вашего образа nanobot. |
+| 📑 | [Офисные инструменты для Docker](addons/docker-office-tools/) | Дополнение для сборки | ✅ | [![предложено](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7215) | Headless LibreOffice и шрифты внутри вашего образа nanobot. |
+| 🔌 | [Подключение SandBase](addons/sandbase-connection/) | Конфигурационный рецепт | ✅ | [![отклонено в апстриме](https://img.shields.io/badge/status-declined_upstream-red.svg)](https://github.com/HKUDS/nanobot/issues/7219) | SandBase через кастомное OpenAI-совместимое подключение, без изменений кода. |
+| 🤫 | [Молчаливые cron-ответы](addons/silent-cron-replies/) | Патч | ✅ | [![ещё не предложено](https://img.shields.io/badge/status-not_proposed_yet-lightgrey.svg)](#) | Планируемые проверки, которые молчат, когда докладывать нечего (`NO_REPLY`). |
+| 🧩 | [Внешние приложения в WebUI](addons/external-apps/) | Патч | ⏳ скоро | [![запланировано](https://img.shields.io/badge/status-planned-lightgrey.svg)](#) | Показ любого веб-приложения (просмотр браузера, n8n, дашборды) внутри WebUI, настраивается в настройках. |
 
 ## Как работает установка
 
@@ -54,7 +54,7 @@
 - **Патч** — вы собираете Docker-образ из зафиксированного апстрим-коммита nanobot с выбранными патчами. Файлы на месте не перезаписываются; откат — пересборка без патчей. См. [docs/install-patches.md](docs/install-patches.md).
 - **Контейнер-компаньон** — вы добавляете контейнер через `docker compose` и одну MCP-запись в конфигурации nanobot. Сам nanobot не меняется.
 - **Конфигурационный рецепт** — вы копируете фрагмент в `config.json` nanobot. Без пересборки и патчей; для удаления уберите фрагмент.
-- **Дополнение для сборки** — вы добавляете несколько строк в свой `Dockerfile` nanobot и пересобираете образ.
+- **Дополнение для сборки** — вы накладываете небольшую серию патчей дополнения и пересобираете образ с группой `NANOBOT_SYSTEM_TOOLS` (например, `office`); точный аргумент указан в README дополнения.
 
 ## Совместимость
 
