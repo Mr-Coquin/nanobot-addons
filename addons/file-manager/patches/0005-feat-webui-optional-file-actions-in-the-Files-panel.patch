@@ -1,0 +1,4188 @@
+From 72d85afdbd3273e5c264bf04fe1f72b0368c4b42 Mon Sep 17 00:00:00 2001
+From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 23:11:21 +0200
+Subject: [PATCH 5/5] feat(webui): optional file actions in the Files panel
+
+Add five optional actions to the Files panel, each behind its own switch in the gateway configuration and all off by default: new folder, rename or move, text edit, upload overwrite, and delete into .trash.
+
+The switches live in channels.websocket.filesActions and are edited in Settings -> Capabilities. The gateway reads the saved configuration on every request and answers 403 for an action that is off, so a hidden button is never the boundary; the listing reports the enabled actions so the panel shows only those. Delete moves the item to .trash/<UTC timestamp>/<original relative path> and never touches the workspace root or the trash itself. A text save sends the version the file was opened with and is refused with 409 when the file changed meanwhile.
+---
+ nanobot/channels/websocket/runtime.py         |   3 +
+ .../tests/test_workspace_files_routes.py      | 495 ++++++++++++++++-
+ nanobot/webui/gateway_services.py             |  15 +-
+ nanobot/webui/settings_api.py                 |  10 +
+ nanobot/webui/settings_capabilities.py        |  45 ++
+ nanobot/webui/settings_routes.py              |   3 +
+ nanobot/webui/workspace_files.py              | 504 +++++++++++++++++-
+ nanobot/webui/workspace_files_http.py         | 114 +++-
+ nanobot/webui/ws_http.py                      |  27 +
+ tests/channels/test_channel_setup.py          |   6 +
+ tests/config/test_websocket_files_actions.py  | 110 ++++
+ webui/src/components/FilesPanel.tsx           | 415 ++++++++++++--
+ .../src/components/settings/SettingsPage.tsx  |  12 +
+ .../capabilities/FileActionsSettings.tsx      | 163 ++++++
+ .../useCapabilitySettingsActions.ts           |  25 +-
+ .../useCapabilitySettingsState.ts             |  15 +-
+ .../settings/useSettingsController.ts         |  17 +-
+ webui/src/i18n/locales/en/common.json         |  46 +-
+ webui/src/i18n/locales/es/common.json         |  46 +-
+ webui/src/i18n/locales/fr/common.json         |  46 +-
+ webui/src/i18n/locales/he/common.json         |  46 +-
+ webui/src/i18n/locales/id/common.json         |  46 +-
+ webui/src/i18n/locales/ja/common.json         |  46 +-
+ webui/src/i18n/locales/ko/common.json         |  46 +-
+ webui/src/i18n/locales/pt-BR/common.json      |  46 +-
+ webui/src/i18n/locales/ru/common.json         |  46 +-
+ webui/src/i18n/locales/vi/common.json         |  46 +-
+ webui/src/i18n/locales/zh-CN/common.json      |  46 +-
+ webui/src/i18n/locales/zh-TW/common.json      |  46 +-
+ webui/src/lib/api.ts                          |   8 +
+ webui/src/lib/types.ts                        |  10 +
+ webui/src/lib/workspace-files.ts              |  86 +++
+ webui/src/tests/files-panel.test.tsx          | 394 +++++++++++++-
+ .../src/tests/settings-capabilities.test.tsx  |  40 +-
+ 34 files changed, 2988 insertions(+), 81 deletions(-)
+ create mode 100644 tests/config/test_websocket_files_actions.py
+ create mode 100644 webui/src/components/settings/capabilities/FileActionsSettings.tsx
+
+diff --git a/nanobot/channels/websocket/runtime.py b/nanobot/channels/websocket/runtime.py
+index daf08f0d0..8b903cc44 100644
+--- a/nanobot/channels/websocket/runtime.py
++++ b/nanobot/channels/websocket/runtime.py
+@@ -44,6 +44,7 @@ from nanobot.webui.http_utils import (
+ from nanobot.webui.inbound_commands import WebUICommandRouter
+ from nanobot.webui.outbound_delivery import ChatAudience, WebUIAudience, WebUIOutboundDelivery
+ from nanobot.webui.websocket_logging import websockets_server_logger
++from nanobot.webui.workspace_files import WorkspaceFilesActionsConfig
+ 
+ # Plain HTTP WebUI routes also run through websockets.process_request.
+ _WEBUI_HTTP_OPEN_TIMEOUT_S = 360.0
+@@ -212,6 +213,8 @@ class WebSocketConfig(Base):
+     ping_timeout_s: float = Field(default=20.0, ge=5.0, le=300.0)
+     ssl_certfile: str = ""
+     ssl_keyfile: str = ""
++    # Optional Files panel actions; every switch is off until it is turned on.
++    files_actions: WorkspaceFilesActionsConfig = Field(default_factory=WorkspaceFilesActionsConfig)
+ 
+     @field_validator("unix_socket_path")
+     @classmethod
+diff --git a/nanobot/channels/websocket/tests/test_workspace_files_routes.py b/nanobot/channels/websocket/tests/test_workspace_files_routes.py
+index be925bf7f..435b246e6 100644
+--- a/nanobot/channels/websocket/tests/test_workspace_files_routes.py
++++ b/nanobot/channels/websocket/tests/test_workspace_files_routes.py
+@@ -14,9 +14,11 @@ from websockets.datastructures import Headers
+ from websockets.http11 import Request
+ 
+ from nanobot.channels.websocket.runtime import WebSocketConfig
++from nanobot.config.loader import get_config_path
+ from nanobot.webui.gateway_services import GatewayServices, build_gateway_services
+ from nanobot.webui.workspace_files import (
+     MAX_DOWNLOAD_BYTES,
++    MAX_EDIT_BYTES,
+     MAX_SEARCH_RESULTS,
+     workspace_files_search,
+ )
+@@ -26,6 +28,14 @@ _ENC = quote(_KEY, safe="")
+ _AUTH = Headers([("Authorization", "Bearer tok")])
+ _UPLOAD_HEADERS = {"Authorization": "Bearer tok"}
+ _UPLOAD_PATH = f"/api/sessions/{_ENC}/files/upload"
++_ACTIONS_OFF = {
++    "createFolders": False,
++    "renameMove": False,
++    "editText": False,
++    "overwriteUploads": False,
++    "delete": False,
++}
++_ACTIONS_ON = dict.fromkeys(_ACTIONS_OFF, True)
+ 
+ 
+ @pytest.fixture(autouse=True)
+@@ -34,7 +44,18 @@ def _isolate_runtime_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
+     monkeypatch.setattr("nanobot.config.loader._current_config_path", tmp_path / "config.json")
+ 
+ 
+-def _gateway(workspace: Path, *, restrict: bool = False) -> GatewayServices:
++def _gateway(
++    workspace: Path,
++    *,
++    restrict: bool = False,
++    actions: dict[str, bool] | None = None,
++) -> GatewayServices:
++    if actions is not None:
++        # The routes read the saved gateway config on every request.
++        get_config_path().write_text(
++            json.dumps({"channels": {"websocket": {"filesActions": actions}}}),
++            encoding="utf-8",
++        )
+     config = WebSocketConfig.model_validate({
+         "enabled": True, "allowFrom": ["*"], "host": "127.0.0.1", "port": 29900,
+         "path": "/ws", "websocketRequiresToken": False,
+@@ -75,10 +96,27 @@ def _download(gateway: GatewayServices, query: str, *, authorized: bool = True)
+     )
+ 
+ 
++def _content(gateway: GatewayServices, query: str, *, authorized: bool = True) -> Any:
++    return gateway.http._handle_workspace_file_content(
++        Request(f"/api/sessions/{_ENC}/files/content?{query}", _AUTH if authorized else Headers()),
++        _ENC,
++    )
++
++
+ def _payload(response: Any) -> dict[str, Any]:
+     return json.loads(response.body.decode("utf-8"))
+ 
+ 
++async def _post(
++    client: TestClient, action: str, body: dict[str, Any], *, authorized: bool = True,
++) -> Any:
++    return await client.post(
++        f"/api/sessions/{_ENC}/files/{action}",
++        json=body,
++        headers=_UPLOAD_HEADERS if authorized else {},
++    )
++
++
+ async def _upload_client(gateway: GatewayServices) -> TestClient:
+     app = web.Application()
+     app.router.add_route("*", "/{tail:.*}", gateway.files.handle)
+@@ -693,3 +731,458 @@ async def test_windows_device_names_and_streams_are_refused(tmp_path: Path) -> N
+         assert _download(gateway, "path=notes.md%3Ahidden").status_code == 400
+     finally:
+         await client.close()
++
++
++def test_listing_reports_the_enabled_actions(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    assert _payload(_listing(_gateway(workspace), ""))["actions"] == _ACTIONS_OFF
++    enabled = _payload(_listing(_gateway(workspace, actions={"delete": True}), ""))
++    assert enabled["actions"] == {**_ACTIONS_OFF, "delete": True}
++
++
++@pytest.mark.asyncio
++async def test_every_action_is_refused_until_it_is_enabled(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    gateway = _gateway(workspace)
++    client = await _upload_client(gateway)
++    try:
++        assert (await _post(client, "mkdir", {"path": "", "name": "new"}, authorized=False)).status == 401
++        assert (await _post(client, "mkdir", {"path": "", "name": "new"})).status == 403
++        assert (await _post(client, "move", {"path": "notes.md", "target": "renamed.md"})).status == 403
++        assert (await _post(client, "delete", {"path": "notes.md"})).status == 403
++        assert (await _post(client, "content", {"path": "notes.md", "content": "x", "version": "v"})).status == 403
++        overwrite = await client.post(
++            f"{_UPLOAD_PATH}?overwrite=1", data=b"x",
++            headers={**_UPLOAD_HEADERS, "X-File-Name": "notes.md"},
++        )
++        assert overwrite.status == 403
++        assert _content(gateway, "path=notes.md").status_code == 403
++        assert _content(gateway, "path=notes.md", authorized=False).status_code == 401
++        assert (workspace / "notes.md").read_bytes() == b"# notes\n"
++        assert not (workspace / "new").exists()
++        assert not (workspace / ".trash").exists()
++    finally:
++        await client.close()
++
++
++@pytest.mark.asyncio
++async def test_enabled_actions_create_rename_move_and_trash(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    (workspace / ".git" / "hooks").mkdir(parents=True)
++    (workspace / ".git" / "hooks" / "pre-commit").write_bytes(b"hook\n")
++    gateway = _gateway(workspace, actions={"createFolders": True, "renameMove": True, "delete": True})
++    client = await _upload_client(gateway)
++    try:
++        created = await _post(client, "mkdir", {"path": "sub", "name": "docs"})
++        assert created.status == 200
++        assert await created.json() == {"name": "docs", "path": "sub/docs"}
++        assert (workspace / "sub" / "docs").is_dir()
++        # A name is sanitised like an upload name, and an existing target is refused.
++        assert (await _post(client, "mkdir", {"path": "", "name": ".."})).status == 400
++        assert (await _post(client, "mkdir", {"path": "", "name": "notes.md"})).status == 409
++        assert (await _post(client, "mkdir", {"path": ".git", "name": "new"})).status == 403
++        assert (await _post(client, "mkdir", {"path": "missing", "name": "new"})).status == 404
++
++        moved = await _post(client, "move", {"path": "sub/inner.txt", "target": "sub/docs/renamed.txt"})
++        assert moved.status == 200
++        assert await moved.json() == {"path": "sub/docs/renamed.txt"}
++        assert (workspace / "sub" / "docs" / "renamed.txt").read_bytes() == b"inner\n"
++        assert (await _post(client, "move", {"path": "notes.md", "target": "sub/docs/renamed.txt"})).status == 409
++        assert (await _post(client, "move", {"path": "notes.md", "target": ".git/notes.md"})).status == 403
++        assert (await _post(client, "move", {"path": ".git/hooks/pre-commit", "target": "pre-commit"})).status == 403
++        assert (await _post(client, "move", {"path": "", "target": "elsewhere"})).status == 403
++        assert (await _post(client, "move", {"path": "sub", "target": "sub/docs/sub"})).status == 400
++
++        deleted = await _post(client, "delete", {"path": "sub/docs"})
++        assert deleted.status == 200
++        trash = (await deleted.json())["trash"]
++        assert trash.startswith(".trash/") and trash.endswith("/sub/docs")
++        assert (workspace / trash / "renamed.txt").read_bytes() == b"inner\n"
++        assert not (workspace / "sub" / "docs").exists()
++        assert (workspace / "notes.md").read_bytes() == b"# notes\n"
++        # The root and everything in the trash are never deleted.
++        assert (await _post(client, "delete", {"path": ""})).status == 403
++        assert (await _post(client, "delete", {"path": ".trash"})).status == 403
++        assert (await _post(client, "delete", {"path": trash})).status == 403
++        assert (await _post(client, "delete", {"path": "missing.txt"})).status == 404
++    finally:
++        await client.close()
++
++
++@pytest.mark.parametrize("raw", [
++    "..",
++    "../outside",
++    "sub/../../outside",
++    "/etc/passwd",
++    "C:\\Windows",
++    "\\\\server\\share",
++    "~",
++])
++@pytest.mark.asyncio
++async def test_actions_reject_paths_outside_the_workspace(tmp_path: Path, raw: str) -> None:
++    outside = tmp_path / "outside"
++    outside.mkdir()
++    (outside / "secret.txt").write_bytes(b"secret\n")
++    workspace = _workspace(tmp_path)
++    client = await _upload_client(_gateway(workspace, actions=_ACTIONS_ON))
++    try:
++        for action, body in (
++            ("move", {"path": raw, "target": "moved.txt"}),
++            ("move", {"path": "notes.md", "target": raw}),
++            ("delete", {"path": raw}),
++            ("content", {"path": raw, "content": "x", "version": "v"}),
++        ):
++            assert (await _post(client, action, body)).status == 403, (action, body)
++        assert (workspace / "notes.md").read_bytes() == b"# notes\n"
++        assert (outside / "secret.txt").read_bytes() == b"secret\n"
++    finally:
++        await client.close()
++
++
++@pytest.mark.asyncio
++async def test_actions_never_cross_a_link(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    outside = tmp_path / "outside"
++    outside.mkdir()
++    (outside / "secret.txt").write_bytes(b"secret\n")
++    _link_directory(workspace / "escape", outside)
++    _link_directory(workspace / "alias", workspace / "sub")
++    file_link = workspace / "escape.txt"
++    try:
++        file_link.symlink_to(outside / "secret.txt")
++    except (OSError, NotImplementedError):  # pragma: no cover - host without link support
++        file_link = None
++    gateway = _gateway(workspace, actions=_ACTIONS_ON)
++    client = await _upload_client(gateway)
++    try:
++        attempts = [
++            ("move", {"path": "escape/secret.txt", "target": "stolen.txt"}),
++            ("move", {"path": "notes.md", "target": "escape/notes.md"}),
++            ("move", {"path": "alias/inner.txt", "target": "inner.txt"}),
++            ("delete", {"path": "escape/secret.txt"}),
++            ("delete", {"path": "alias"}),
++            ("content", {"path": "escape/secret.txt", "content": "x", "version": "v"}),
++            ("mkdir", {"path": "escape", "name": "new"}),
++        ]
++        if file_link is not None:
++            attempts.append(("content", {"path": "escape.txt", "content": "x", "version": "v"}))
++            attempts.append(("delete", {"path": "escape.txt"}))
++        for action, body in attempts:
++            assert (await _post(client, action, body)).status == 403, (action, body)
++        assert _content(gateway, "path=escape/secret.txt").status_code == 403
++        assert (outside / "secret.txt").read_bytes() == b"secret\n"
++        assert (workspace / "notes.md").read_bytes() == b"# notes\n"
++        assert (workspace / "sub" / "inner.txt").exists()
++        assert not (workspace / ".trash").exists()
++    finally:
++        await client.close()
++
++
++@pytest.mark.asyncio
++async def test_edit_saves_the_opened_version_and_refuses_a_conflict(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    gateway = _gateway(workspace, actions={"editText": True})
++    opened = _payload(_content(gateway, "path=notes.md"))
++    assert opened["path"] == "notes.md"
++    assert opened["content"] == "# notes\n"
++    assert opened["size"] == len(b"# notes\n")
++    client = await _upload_client(gateway)
++    try:
++        saved = await _post(
++            client, "content", {"path": "notes.md", "content": "# edited\n", "version": opened["version"]},
++        )
++        assert saved.status == 200
++        assert (workspace / "notes.md").read_bytes() == b"# edited\n"
++
++        # The file changed since it was opened: the stale version is refused.
++        (workspace / "notes.md").write_bytes(b"# changed elsewhere\n")
++        conflict = await _post(
++            client, "content", {"path": "notes.md", "content": "# late\n", "version": opened["version"]},
++        )
++        assert conflict.status == 409
++        assert (await conflict.json())["error"] == "the file changed since it was opened"
++        assert (workspace / "notes.md").read_bytes() == b"# changed elsewhere\n"
++
++        assert (await _post(client, "content", {"path": "notes.md", "content": "x"})).status == 400
++        assert (await _post(client, "content", {"path": "sub", "content": "x", "version": "v"})).status == 404
++        # The same content saved again is accepted with the current version.
++        again = _payload(_content(gateway, "path=notes.md"))
++        unchanged = await _post(
++            client, "content",
++            {"path": "notes.md", "content": "# changed elsewhere\n", "version": again["version"]},
++        )
++        assert unchanged.status == 200
++    finally:
++        await client.close()
++
++
++def test_edit_refuses_binary_and_oversized_files(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    (workspace / "blob.bin").write_bytes(b"\x00\x01\x02")
++    (workspace / "latin.txt").write_bytes(b"caf\xe9\n")
++    with (workspace / "big.txt").open("wb") as handle:
++        handle.truncate(MAX_EDIT_BYTES + 1)
++    gateway = _gateway(workspace, actions={"editText": True})
++
++    assert _content(gateway, "path=blob.bin").status_code == 415
++    assert _content(gateway, "path=latin.txt").status_code == 415
++    assert _content(gateway, "path=big.txt").status_code == 413
++    assert _content(gateway, "path=sub").status_code == 404
++    assert _content(gateway, "path=missing.txt").status_code == 404
++    assert _content(gateway, "path=crlf.txt").status_code == 200
++
++
++@pytest.mark.asyncio
++async def test_overwrite_needs_the_flag_and_replaces_only_a_file(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    client = await _upload_client(_gateway(workspace, actions={"overwriteUploads": True}))
++    headers = {**_UPLOAD_HEADERS, "X-File-Name": "notes.md"}
++    try:
++        refused = await client.post(_UPLOAD_PATH, data=b"replacement", headers=headers)
++        assert refused.status == 409
++        assert (workspace / "notes.md").read_bytes() == b"# notes\n"
++
++        replaced = await client.post(f"{_UPLOAD_PATH}?overwrite=1", data=b"replacement", headers=headers)
++        assert replaced.status == 201
++        assert await replaced.json() == {"name": "notes.md", "path": "notes.md", "size": 11}
++        assert (workspace / "notes.md").read_bytes() == b"replacement"
++        assert not list(workspace.glob(".upload-*.tmp"))
++
++        folder = await client.post(
++            f"{_UPLOAD_PATH}?overwrite=1", data=b"x",
++            headers={**_UPLOAD_HEADERS, "X-File-Name": "sub"},
++        )
++        assert folder.status == 409
++        assert (workspace / "sub").is_dir()
++    finally:
++        await client.close()
++
++
++@pytest.mark.asyncio
++async def test_overwrite_never_follows_a_link(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    outside = tmp_path / "outside"
++    outside.mkdir()
++    (outside / "secret.txt").write_bytes(b"secret\n")
++    file_link = workspace / "escape.txt"
++    try:
++        file_link.symlink_to(outside / "secret.txt")
++    except (OSError, NotImplementedError):  # pragma: no cover - host without link support
++        pytest.skip("file links are unavailable")
++    client = await _upload_client(_gateway(workspace, actions={"overwriteUploads": True}))
++    try:
++        response = await client.post(
++            f"{_UPLOAD_PATH}?overwrite=1", data=b"replacement",
++            headers={**_UPLOAD_HEADERS, "X-File-Name": "escape.txt"},
++        )
++        assert response.status == 403
++        assert (outside / "secret.txt").read_bytes() == b"secret\n"
++    finally:
++        await client.close()
++
++
++def _swap_during_call(
++    monkeypatch: pytest.MonkeyPatch,
++    victim: Path,
++    outside: Path,
++    call: str,
++    *,
++    mirror: bool = False,
++) -> Path:
++    """Run one filesystem call with *victim* replaced by a link to *outside*.
++
++    The real folder is back in place when the call returns, so a lookup of the
++    same path afterwards sees the innocent folder again: the state that a
++    check made after the mutation has to recognise as an escape.
++    """
++    real_call = getattr(os, call)
++    real_rename = os.rename
++    moved = victim.with_name(f"{victim.name}.original")
++
++    def patched(*args: Any, **kwargs: Any) -> Any:
++        real_rename(victim, moved)
++        _link_directory(victim, outside)
++        try:
++            if mirror:
++                # The caller keeps the link target in step with the real tree.
++                Path(args[1]).parent.mkdir(parents=True, exist_ok=True)
++            return real_call(*args, **kwargs)
++        finally:
++            try:
++                os.unlink(victim)
++            except OSError:
++                os.rmdir(victim)
++            real_rename(moved, victim)
++
++    monkeypatch.setattr(os, call, patched)
++    return moved
++
++
++@pytest.mark.asyncio
++async def test_edit_refuses_hidden_files_and_folders(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    (workspace / ".git" / "hooks").mkdir(parents=True)
++    (workspace / ".git" / "config").write_bytes(b"[core]\n")
++    (workspace / ".git" / "hooks" / "pre-commit").write_bytes(b"hook\n")
++    gateway = _gateway(workspace, actions={"editText": True})
++    client = await _upload_client(gateway)
++    try:
++        for path in (".git/config", ".git/hooks/pre-commit", ".secret"):
++            assert _content(gateway, f"path={path}").status_code == 403, path
++            response = await _post(client, "content", {"path": path, "content": "x", "version": "v"})
++            assert response.status == 403, path
++        assert (workspace / ".git" / "config").read_bytes() == b"[core]\n"
++        assert (workspace / ".git" / "hooks" / "pre-commit").read_bytes() == b"hook\n"
++        assert (workspace / ".secret").read_bytes() == b"hidden\n"
++    finally:
++        await client.close()
++
++
++@pytest.mark.asyncio
++async def test_move_never_takes_a_hidden_entry_out_of_its_place(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    (workspace / ".git" / "hooks").mkdir(parents=True)
++    (workspace / ".git" / "hooks" / "pre-commit").write_bytes(b"hook\n")
++    (workspace / ".trash" / "20260101T000000000000Z").mkdir(parents=True)
++    (workspace / ".trash" / "20260101T000000000000Z" / "old.txt").write_bytes(b"old\n")
++    client = await _upload_client(_gateway(workspace, actions=_ACTIONS_ON))
++    try:
++        for source, target in (
++            (".trash", "trash"),
++            (".git", "git"),
++            (".secret", "secret.txt"),
++            (".git/hooks/pre-commit", "pre-commit"),
++            ("notes.md", ".trash/notes.md"),
++            ("notes.md", ".git/notes.md"),
++        ):
++            response = await _post(client, "move", {"path": source, "target": target})
++            assert response.status == 403, (source, target)
++        # A hidden target name is refused as an invalid name before it is used.
++        hidden_name = await _post(client, "move", {"path": "notes.md", "target": ".hidden-notes"})
++        assert hidden_name.status == 400
++        assert (workspace / ".git").is_dir()
++        assert (workspace / ".trash").is_dir()
++        assert (workspace / ".git" / "hooks" / "pre-commit").read_bytes() == b"hook\n"
++        assert (workspace / ".trash" / "20260101T000000000000Z" / "old.txt").read_bytes() == b"old\n"
++        assert (workspace / ".secret").read_bytes() == b"hidden\n"
++        assert (workspace / "notes.md").read_bytes() == b"# notes\n"
++    finally:
++        await client.close()
++
++
++@pytest.mark.asyncio
++async def test_actions_refuse_a_folder_swapped_for_a_link_around_the_call(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    workspace = _workspace(tmp_path)
++    outside = tmp_path / "outside"
++    outside.mkdir()
++    client = await _upload_client(_gateway(workspace, actions=_ACTIONS_ON))
++    try:
++        # A rename that runs through a link leaves nothing at the target path.
++        _swap_during_call(monkeypatch, workspace / "sub", outside, "rename")
++        moved = await _post(client, "move", {"path": "notes.md", "target": "sub/renamed.md"})
++        assert moved.status == 403
++        assert not (workspace / "sub" / "renamed.md").exists()
++        monkeypatch.undo()
++
++        # A folder created through a link is not at the path that was asked for.
++        _swap_during_call(monkeypatch, workspace / "sub", outside, "mkdir")
++        created = await _post(client, "mkdir", {"path": "sub", "name": "docs"})
++        assert created.status == 403
++        assert not (workspace / "sub" / "docs").exists()
++        monkeypatch.undo()
++
++        # A deletion that ran through a link is not in the trash it reports.
++        _swap_during_call(monkeypatch, workspace / ".trash", outside, "rename", mirror=True)
++        deleted = await _post(client, "delete", {"path": "notes.md"})
++        assert deleted.status == 403
++        assert not list((workspace / ".trash").rglob("notes.md"))
++    finally:
++        await client.close()
++
++
++@pytest.mark.asyncio
++async def test_edit_replaces_the_file_only_when_the_whole_save_succeeds(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    workspace = _workspace(tmp_path)
++    gateway = _gateway(workspace, actions={"editText": True})
++    opened = _payload(_content(gateway, "path=notes.md"))
++    before = os.stat(workspace / "notes.md")
++    client = await _upload_client(gateway)
++    try:
++        # A failure while the new text is written leaves the file as it was.
++        real_fsync = os.fsync
++
++        def failing_fsync(fd: int) -> None:
++            raise OSError("no space left on device")
++
++        monkeypatch.setattr(os, "fsync", failing_fsync)
++        failed = await _post(
++            client, "content",
++            {"path": "notes.md", "content": "# edited\n", "version": opened["version"]},
++        )
++        assert failed.status == 400
++        assert (workspace / "notes.md").read_bytes() == b"# notes\n"
++        assert not list(workspace.glob(".edit-*.tmp"))
++        monkeypatch.setattr(os, "fsync", real_fsync)
++
++        # A save that completes replaces the file instead of rewriting it in place.
++        saved = await _post(
++            client, "content",
++            {"path": "notes.md", "content": "# edited\n", "version": opened["version"]},
++        )
++        assert saved.status == 200
++        assert (workspace / "notes.md").read_bytes() == b"# edited\n"
++        assert not list(workspace.glob(".edit-*.tmp"))
++        after = os.stat(workspace / "notes.md")
++        if before.st_ino:
++            assert (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino)
++    finally:
++        await client.close()
++
++
++@pytest.mark.asyncio
++async def test_edit_rechecks_the_version_before_it_replaces_the_file(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    workspace = _workspace(tmp_path)
++    gateway = _gateway(workspace, actions={"editText": True})
++    opened = _payload(_content(gateway, "path=notes.md"))
++    client = await _upload_client(gateway)
++    try:
++        real_fsync = os.fsync
++
++        def racing_fsync(fd: int) -> None:
++            real_fsync(fd)
++            # Another writer saves the file while this save is still in flight.
++            (workspace / "notes.md").write_bytes(b"# saved elsewhere\n")
++
++        monkeypatch.setattr(os, "fsync", racing_fsync)
++        response = await _post(
++            client, "content",
++            {"path": "notes.md", "content": "# mine\n", "version": opened["version"]},
++        )
++        assert response.status == 409
++        assert (workspace / "notes.md").read_bytes() == b"# saved elsewhere\n"
++        assert not list(workspace.glob(".edit-*.tmp"))
++    finally:
++        await client.close()
++
++
++@pytest.mark.skipif(os.name != "nt", reason="case-insensitive paths are Windows-only")
++@pytest.mark.asyncio
++async def test_delete_refuses_the_trash_whatever_its_case(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    bucket = workspace / ".trash" / "20260101T000000000000Z"
++    bucket.mkdir(parents=True)
++    (bucket / "notes.md").write_bytes(b"# notes\n")
++    client = await _upload_client(_gateway(workspace, actions=_ACTIONS_ON))
++    try:
++        for path in (".TRASH", ".Trash", ".TRASH/20260101T000000000000Z/notes.md"):
++            response = await _post(client, "delete", {"path": path})
++            assert response.status == 403, path
++        assert (bucket / "notes.md").read_bytes() == b"# notes\n"
++    finally:
++        await client.close()
+diff --git a/nanobot/webui/gateway_services.py b/nanobot/webui/gateway_services.py
+index 001c6f24c..6cf9cbb05 100644
+--- a/nanobot/webui/gateway_services.py
++++ b/nanobot/webui/gateway_services.py
+@@ -11,6 +11,7 @@ from nanobot.agent.tools.mcp_metadata import MCPRuntimeSnapshot
+ from nanobot.bus.events import InboundMessage
+ from nanobot.channels.websocket.attachment_http import AttachmentHTTP
+ from nanobot.channels.websocket.attachment_store import AttachmentStore
++from nanobot.config.errors import ConfigLoadError
+ from nanobot.config.loader import get_config_path
+ from nanobot.config.paths import get_media_dir
+ from nanobot.webui.automation_routes import WebUIAutomationRoutes
+@@ -24,6 +25,7 @@ from nanobot.webui.session_search import SESSION_SEARCH_PATH, SessionSearchHTTP
+ from nanobot.webui.settings_services import WebUISettingsServices
+ from nanobot.webui.temporary_chats import WebUITemporaryChats
+ from nanobot.webui.transcript import WebUITranscriptRecorder
++from nanobot.webui.workspace_files import WorkspaceFilesActionsConfig, workspace_files_actions
+ from nanobot.webui.workspace_files_http import WorkspaceFilesHTTP
+ from nanobot.webui.workspaces import WebUIWorkspaceController
+ from nanobot.webui.ws_http import GatewayHTTPHandler
+@@ -125,6 +127,14 @@ def build_gateway_services(
+         config = settings.config.load()
+         return config.network.resolve_proxy(config.tools.web.use_proxy)
+ 
++    def resolve_files_actions() -> WorkspaceFilesActionsConfig:
++        """Read the switches from the saved config, so a Settings change applies at once."""
++        try:
++            return workspace_files_actions(settings.config.load())
++        except (ConfigLoadError, OSError, ValueError) as exc:
++            logger.warning("Files panel actions stay off: the gateway config could not be read ({})", exc)
++            return WorkspaceFilesActionsConfig()
++
+     tokens = GatewayTokenStore()
+     ingress = DEFAULT_WEBUI_INGRESS_POLICY
+     minimum_frame_bytes = ingress.minimum_full_policy_frame_bytes()
+@@ -169,6 +179,7 @@ def build_gateway_services(
+         workspaces=workspaces,
+         settings=settings,
+         skills_workspace_path=workspace_path,
++        files_actions=resolve_files_actions,
+         disabled_skills=disabled_skills,
+         automation_routes=WebUIAutomationRoutes(
+             session_manager=session_manager,
+@@ -200,7 +211,9 @@ def build_gateway_services(
+         tokens=tokens,
+         media=media,
+         uploads=uploads,
+-        files=WorkspaceFilesHTTP(tokens, config, workspaces, ingress.attachments),
++        files=WorkspaceFilesHTTP(
++            tokens, config, workspaces, ingress.attachments, resolve_files_actions,
++        ),
+         link_previews=LinkPreviewHTTP(tokens, config, resolve_link_preview_proxy),
+         session_search=SessionSearchHTTP(tokens, config, session_manager),
+         ingress=ingress,
+diff --git a/nanobot/webui/settings_api.py b/nanobot/webui/settings_api.py
+index d7e48369e..e3376a560 100644
+--- a/nanobot/webui/settings_api.py
++++ b/nanobot/webui/settings_api.py
+@@ -429,6 +429,16 @@ def update_transcription_settings(
+     return _updated_settings(config, config_path, changed)
+ 
+ 
++def update_file_actions_settings(
++    query: QueryParams,
++    *,
++    config_path: Path | None = None,
++) -> dict[str, Any]:
++    config = _load_settings_config(config_path)
++    changed = capabilities.update_file_actions_settings(config, query)
++    return _updated_settings(config, config_path, changed)
++
++
+ def update_runtime_config_settings(
+     values: dict[str, Any], *, local_browser: bool = False, config_path: Path | None = None,
+ ) -> dict[str, Any]:
+diff --git a/nanobot/webui/settings_capabilities.py b/nanobot/webui/settings_capabilities.py
+index 238a97e1c..984cbbbff 100644
+--- a/nanobot/webui/settings_capabilities.py
++++ b/nanobot/webui/settings_capabilities.py
+@@ -6,6 +6,8 @@ import re
+ from dataclasses import dataclass
+ from typing import TYPE_CHECKING, Any, Callable, TypedDict
+ 
++from pydantic.alias_generators import to_camel
++
+ from nanobot.agent.tools.web import SEARCH_PROVIDER_OPTIONS
+ from nanobot.audio.transcription import resolve_transcription_config
+ from nanobot.audio.transcription_registry import (
+@@ -42,6 +44,7 @@ from nanobot.webui.settings_models import (
+     mask_secret_hint,
+     provider_configured_for_settings,
+ )
++from nanobot.webui.workspace_files import WorkspaceFilesActionsConfig, workspace_files_actions
+ from nanobot.webui.workspaces import (
+     read_webui_default_access_mode,
+ )
+@@ -58,6 +61,7 @@ class CapabilitySettingsOperations:
+     update_image: SettingsOperation
+     update_transcription: SettingsOperation
+     update_network: SettingsOperation
++    update_file_actions: SettingsOperation
+ 
+ 
+ class CapabilitySettingsPayload(TypedDict):
+@@ -66,6 +70,45 @@ class CapabilitySettingsPayload(TypedDict):
+     observability: dict[str, Any]
+     image_generation: dict[str, Any]
+     transcription: dict[str, Any]
++    file_actions: dict[str, Any]
++
++
++_FILE_ACTION_NAMES = tuple(WorkspaceFilesActionsConfig.model_fields)
++
++
++def file_actions_payload(config: Config) -> dict[str, Any]:
++    """Return the Files panel switches as the WebUI settings DTO."""
++    return workspace_files_actions(config).model_dump(by_alias=True)
++
++
++def update_file_actions_settings(config: Config, query: QueryParams) -> bool:
++    """Store the Files panel switches in the websocket channel section."""
++    current = workspace_files_actions(config)
++    updated = current.model_copy(deep=True)
++    seen = False
++    for name in _FILE_ACTION_NAMES:
++        # A WebSocket mutation carries native JSON booleans; an HTTP query carries text.
++        value = boolean_param_alias(query, name, to_camel(name))
++        if value is None:
++            continue
++        seen = True
++        setattr(updated, name, value)
++    if not seen:
++        raise WebUISettingsError("at least one file action is required")
++    if updated == current:
++        return False
++    section = getattr(config.channels, "websocket", None)
++    if isinstance(section, dict):
++        stored = dict(section)
++    elif hasattr(section, "model_dump"):
++        # A section that arrives as a model keeps every other channel setting:
++        # flattening it to the switches alone would drop them from the file.
++        stored = section.model_dump(by_alias=True)
++    else:
++        raise WebUISettingsError("the websocket channel section cannot be updated")
++    stored["filesActions"] = updated.model_dump(by_alias=True)
++    setattr(config.channels, "websocket", stored)
++    return True
+ 
+ 
+ _WEB_SEARCH_PROVIDER_OPTIONS = SEARCH_PROVIDER_OPTIONS
+@@ -220,6 +263,7 @@ def capability_settings_payload(
+             "max_upload_mb": transcription.max_upload_mb,
+             "providers": _transcription_provider_rows(config),
+         },
++        "file_actions": file_actions_payload(config),
+     }
+ 
+ 
+@@ -487,6 +531,7 @@ class CapabilitySettingsHandler:
+             "transcription-update": operations.update_transcription,
+             "network-update": operations.update_network,
+             "image-update": operations.update_image,
++            "file-actions-update": operations.update_file_actions,
+         }.get(action)
+         if mutation is None:
+             return SettingsRouteResult.failure(404, "unknown settings action")
+diff --git a/nanobot/webui/settings_routes.py b/nanobot/webui/settings_routes.py
+index 7f20a7ffa..cb1c94ce9 100644
+--- a/nanobot/webui/settings_routes.py
++++ b/nanobot/webui/settings_routes.py
+@@ -58,6 +58,7 @@ from nanobot.webui.settings_api import (
+     settings_payload,
+     settings_usage_payload,
+     update_agent_settings,
++    update_file_actions_settings,
+     update_image_generation_settings,
+     update_model_call_order,
+     update_model_configuration,
+@@ -127,6 +128,7 @@ _SETTINGS_ROUTES = {
+     "/api/settings/image-generation/update": _SettingsRoute("capabilities", "image-update", "settings.image_generation.update"),
+     "/api/settings/transcription/update": _SettingsRoute("capabilities", "transcription-update", "settings.transcription.update"),
+     "/api/settings/network-safety/update": _SettingsRoute("capabilities", "network-update", "settings.network_safety.update"),
++    "/api/settings/file-actions/update": _SettingsRoute("capabilities", "file-actions-update", "settings.file_actions.update"),
+     "/api/settings/sandbox/check": _SettingsRoute("system", "sandbox-check", "settings.sandbox.check"),
+     "/api/settings/runtime-config/update": _SettingsRoute("system", "runtime-config-update", "settings.runtime_config.update"),
+     "/api/settings/cli-apps": _SettingsRoute("system", "cli-list"),
+@@ -477,6 +479,7 @@ class WebUISettingsRouter:
+             update_image=update_image_generation_settings,
+             update_transcription=update_transcription_settings,
+             update_network=update_network_safety_settings,
++            update_file_actions=update_file_actions_settings,
+         )
+ 
+     def _pairing_changed(self) -> None:
+diff --git a/nanobot/webui/workspace_files.py b/nanobot/webui/workspace_files.py
+index 5ec548a1d..90bf31eb9 100644
+--- a/nanobot/webui/workspace_files.py
++++ b/nanobot/webui/workspace_files.py
+@@ -7,16 +7,27 @@ import os
+ import re
+ import stat
+ from collections.abc import AsyncIterable
++from contextlib import suppress
+ from datetime import datetime, timezone
++from hashlib import sha256
+ from pathlib import Path
+ from typing import Any, TypedDict
+ from urllib.parse import quote
+ 
++from pydantic import ValidationError
++
++from nanobot.config_base import Base
+ from nanobot.security.workspace_access import WorkspaceScope
+ from nanobot.security.workspace_policy import WorkspaceBoundaryError, resolve_allowed_path
+ 
+ MAX_LISTED_ENTRIES = 500
+ MAX_PATH_LENGTH = 4096
++# The editor loads a whole file into the page and sends it back in one body.
++MAX_EDIT_BYTES = 1024 * 1024
++# Deleted entries are moved here and are only removed by emptying it by hand.
++TRASH_DIRNAME = ".trash"
++# Non-printable ASCII control bytes, excluding \t, \n, \v, \f and \r.
++_TEXT_CONTROL_RE = re.compile(rb"[\x00-\x08\x0e-\x1a\x1c-\x1f\x7f]")
+ # A recursive name search answers one folder tree, so both the matches and the
+ # entries walked to find them are bounded.
+ MAX_SEARCH_RESULTS = 200
+@@ -43,6 +54,37 @@ class WorkspaceFilesError(ValueError):
+         self.message = message
+ 
+ 
++class WorkspaceFilesActionsConfig(Base):
++    """Optional Files panel actions; every switch stays off until it is turned on."""
++
++    create_folders: bool = False
++    rename_move: bool = False
++    edit_text: bool = False
++    overwrite_uploads: bool = False
++    delete: bool = False
++
++
++def workspace_files_actions(config: object) -> WorkspaceFilesActionsConfig:
++    """Read the switches from a loaded gateway config, all off when unreadable."""
++    section = getattr(getattr(config, "channels", None), "websocket", None)
++    if isinstance(section, dict):
++        raw = section.get("filesActions", section.get("files_actions"))
++    else:
++        raw = getattr(section, "files_actions", None)
++    if raw is None:
++        return WorkspaceFilesActionsConfig()
++    try:
++        return WorkspaceFilesActionsConfig.model_validate(raw)
++    except ValidationError:
++        return WorkspaceFilesActionsConfig()
++
++
++def require_files_action(actions: WorkspaceFilesActionsConfig, name: str) -> None:
++    """Refuse a request for an action the gateway configuration turns off."""
++    if not getattr(actions, name):
++        raise WorkspaceFilesError(403, f"{name.replace('_', ' ')} is not enabled")
++
++
+ class WorkspaceFileEntry(TypedDict):
+     name: str
+     kind: str
+@@ -194,12 +236,27 @@ def _has_hidden_segment(directory: Path, root: Path) -> bool:
+     return any(part.startswith(".") for part in relative.split("/") if part)
+ 
+ 
++def _entry_identity(path: Path) -> tuple[int, int] | None:
++    """Return the device and inode that name one entry, without following a link.
++
++    A rename keeps both, so comparing the identity before and after a move
++    shows what was actually moved; a path that was swapped for a link in
++    between answers with nothing or with another object.
++    """
++    try:
++        info = os.lstat(path)
++    except OSError:
++        return None
++    return (info.st_dev, info.st_ino)
++
++
+ def workspace_files_listing(
+     raw_path: str | None,
+     *,
+     scope: WorkspaceScope,
+     show_hidden: bool = False,
+     limit: int = MAX_LISTED_ENTRIES,
++    actions: WorkspaceFilesActionsConfig | None = None,
+ ) -> dict[str, Any]:
+     """List one directory of the workspace root with a bounded entry count."""
+     root = workspace_root(scope)
+@@ -248,6 +305,7 @@ def workspace_files_listing(
+         "entries": ordered[:limit],
+         "truncated": len(ordered) > limit,
+         "can_upload": not _has_hidden_segment(directory, root),
++        "actions": (actions or WorkspaceFilesActionsConfig()).model_dump(by_alias=True),
+     }
+ 
+ 
+@@ -380,6 +438,371 @@ def read_workspace_file(
+     return resolved.name, body
+ 
+ 
++def _writable_directory(raw_directory: str | None, root: Path, *, hidden_message: str) -> Path:
++    """Resolve a folder that must exist, be visible and hold no link."""
++    directory = _resolve_within_root(raw_directory, root, strict=True, forbid_links=True)
++    if not directory.is_dir():
++        raise WorkspaceFilesError(404, "directory not found")
++    if _has_hidden_segment(directory, root):
++        raise WorkspaceFilesError(403, hidden_message)
++    return directory
++
++
++def create_workspace_folder(
++    raw_directory: str | None,
++    raw_name: str | None,
++    *,
++    scope: WorkspaceScope,
++) -> dict[str, Any]:
++    """Create one new folder in a visible folder of the workspace."""
++    root = workspace_root(scope)
++    directory = _writable_directory(
++        raw_directory, root, hidden_message="folders cannot be created inside hidden folders",
++    )
++    name = sanitize_upload_name(raw_name)
++    target = directory / name
++    if not _is_inside(target.parent, root):
++        raise WorkspaceFilesError(403, "path is outside the current workspace")
++    if os.path.lexists(target):
++        raise WorkspaceFilesError(409, "a folder with this name already exists")
++    try:
++        os.mkdir(target)
++    except FileExistsError as exc:
++        raise WorkspaceFilesError(409, "a folder with this name already exists") from exc
++    except PermissionError as exc:
++        raise WorkspaceFilesError(403, "folder is not writable") from exc
++    except OSError as exc:
++        raise WorkspaceFilesError(400, "the new folder is unavailable") from exc
++    # The folder that was created must still be the one this path names: a
++    # folder swapped for a link after the checks answers with nothing here.
++    try:
++        created = os.lstat(target)
++    except OSError:
++        created = None
++    real = os.path.realpath(target)
++    if (
++        created is None
++        or _is_link(created)
++        or not stat.S_ISDIR(created.st_mode)
++        or not _is_inside(real, root)
++        or _has_hidden_segment(Path(real).parent, root)
++    ):
++        # A link swapped in after the checks received the folder: take it back.
++        with suppress(OSError):
++            os.rmdir(real)
++        raise WorkspaceFilesError(403, "path is outside the current workspace")
++    return {"name": name, "path": _relative_posix(target, root)}
++
++
++def move_workspace_entry(
++    raw_source: str | None,
++    raw_target: str | None,
++    *,
++    scope: WorkspaceScope,
++) -> dict[str, Any]:
++    """Rename or move one file or folder inside the workspace root."""
++    root = workspace_root(scope)
++    source = _resolve_within_root(raw_source, root, strict=True, forbid_links=True)
++    if source == root:
++        raise WorkspaceFilesError(403, "the workspace root cannot be renamed or moved")
++    # The entry itself counts: a hidden entry never leaves its place, and
++    # nothing inside a hidden folder is taken out of it.
++    if _has_hidden_segment(source, root):
++        raise WorkspaceFilesError(403, "hidden entries cannot be renamed or moved")
++    requested = _resolve_within_root(raw_target, root, strict=False, forbid_links=True)
++    name = sanitize_upload_name(requested.name)
++    if name != requested.name:
++        raise WorkspaceFilesError(400, "invalid file name")
++    directory = requested.parent
++    if not directory.is_dir():
++        raise WorkspaceFilesError(404, "directory not found")
++    target = directory / name
++    if _has_hidden_segment(target, root):
++        raise WorkspaceFilesError(403, "entries cannot be moved into hidden folders")
++    if not _is_inside(target.parent, root):
++        raise WorkspaceFilesError(403, "path is outside the current workspace")
++    if os.path.lexists(target):
++        raise WorkspaceFilesError(409, "an entry with this name already exists")
++    if source.is_dir() and (target == source or source in target.parents):
++        raise WorkspaceFilesError(400, "a folder cannot be moved into itself")
++    before = _entry_identity(source)
++    if before is None:
++        raise WorkspaceFilesError(404, "path not found")
++    # POSIX rename replaces an existing target without a word, so the check
++    # above is repeated as late as it can be; the window that remains is the
++    # same one every rename on this platform has.
++    if os.path.lexists(target):
++        raise WorkspaceFilesError(409, "an entry with this name already exists")
++    try:
++        os.rename(source, target)
++    except FileExistsError as exc:
++        raise WorkspaceFilesError(409, "an entry with this name already exists") from exc
++    except PermissionError as exc:
++        raise WorkspaceFilesError(403, "the entry is not writable") from exc
++    except OSError as exc:
++        raise WorkspaceFilesError(400, "the entry cannot be moved") from exc
++    real = os.path.realpath(target)
++    if (
++        # The moved entry must be the one that was at the source: a folder
++        # swapped for a link around the rename leaves nothing, or another
++        # object, under the target path.
++        _entry_identity(target) != before
++        or not _is_inside(real, root)
++        or _has_hidden_segment(Path(real).parent, root)
++        or not _is_inside(os.path.realpath(source), root)
++    ):
++        # The move ran through a link swapped in after the checks: undo it.
++        with suppress(OSError):
++            os.rename(target, source)
++        raise WorkspaceFilesError(403, "path is outside the current workspace")
++    return {"path": _relative_posix(target, root)}
++
++
++def trash_workspace_entry(raw_path: str | None, *, scope: WorkspaceScope) -> dict[str, Any]:
++    """Move one file or folder into .trash/<timestamp>/<original relative path>."""
++    root = workspace_root(scope)
++    resolved = _resolve_within_root(raw_path, root, strict=True, forbid_links=True)
++    if resolved == root:
++        raise WorkspaceFilesError(403, "the workspace root cannot be deleted")
++    relative = _relative_posix(resolved, root)
++    # Windows resolves the folder name without regard to case, so .TRASH is
++    # the trash there and nothing inside it may be deleted either.
++    folded = relative.casefold() if os.name == "nt" else relative
++    if folded == TRASH_DIRNAME or folded.startswith(f"{TRASH_DIRNAME}/"):
++        raise WorkspaceFilesError(403, "entries in the trash cannot be deleted")
++    trash = root / TRASH_DIRNAME
++    try:
++        os.mkdir(trash)
++    except FileExistsError:
++        pass
++    except PermissionError as exc:
++        raise WorkspaceFilesError(403, "folder is not writable") from exc
++    except OSError as exc:
++        raise WorkspaceFilesError(400, "the trash folder is unavailable") from exc
++    try:
++        info = os.lstat(trash)
++    except OSError as exc:
++        raise WorkspaceFilesError(400, "the trash folder is unavailable") from exc
++    if _is_link(info) or not stat.S_ISDIR(info.st_mode):
++        raise WorkspaceFilesError(403, "the trash folder is unavailable")
++    stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
++    bucket = trash / stamp
++    for attempt in range(100):
++        try:
++            os.mkdir(bucket)
++            break
++        except FileExistsError:
++            bucket = trash / f"{stamp}-{attempt + 1}"
++        except OSError as exc:
++            raise WorkspaceFilesError(400, "the trash folder is unavailable") from exc
++    else:  # pragma: no cover - a hundred deletions inside one microsecond
++        raise WorkspaceFilesError(500, "the trash folder is unavailable")
++    destination = bucket / relative
++    before = _entry_identity(resolved)
++    if before is None:
++        raise WorkspaceFilesError(404, "path not found")
++    try:
++        destination.parent.mkdir(parents=True, exist_ok=True)
++        os.rename(resolved, destination)
++    except PermissionError as exc:
++        raise WorkspaceFilesError(403, "the entry is not writable") from exc
++    except OSError as exc:
++        raise WorkspaceFilesError(400, "the entry cannot be deleted") from exc
++    real = os.path.realpath(destination)
++    if (
++        # The entry must be the one that was deleted: a folder swapped for a
++        # link around the rename leaves nothing under the destination path.
++        _entry_identity(destination) != before
++        or not _is_inside(real, root)
++        or not Path(real).is_relative_to(os.path.realpath(bucket))
++    ):
++        # The move ran through a link swapped in after the checks: undo it.
++        with suppress(OSError):
++            os.rename(destination, resolved)
++        raise WorkspaceFilesError(403, "path is outside the current workspace")
++    return {"path": relative, "trash": _relative_posix(destination, root)}
++
++
++def _open_existing_file(resolved: Path, root: Path, flags: int) -> int:
++    """Open an existing file without following a link and confirm its handle."""
++    try:
++        fd = _open_in_directory(resolved.parent, resolved.name, flags)
++    except FileNotFoundError as exc:
++        raise WorkspaceFilesError(404, "file not found") from exc
++    except PermissionError as exc:
++        raise WorkspaceFilesError(403, "file is not readable") from exc
++    except OSError as exc:
++        raise WorkspaceFilesError(404, "file is unavailable") from exc
++    # The handle is fixed now, so a link swapped in after the check cannot
++    # change what is read or written: it can only make the request fail here.
++    real = _opened_real_path(fd, resolved, root)
++    if real is None or os.path.normcase(real) != os.path.normcase(os.fspath(resolved)):
++        os.close(fd)
++        raise WorkspaceFilesError(403, "path is outside the current workspace")
++    if not stat.S_ISREG(os.fstat(fd).st_mode):
++        os.close(fd)
++        raise WorkspaceFilesError(404, "file not found")
++    return fd
++
++
++def _open_new_text_file(directory: Path, temp: Path, root: Path) -> int:
++    """Create the temporary sibling an edited file is written to."""
++    flags = (
++        os.O_WRONLY
++        | os.O_CREAT
++        | os.O_EXCL
++        | getattr(os, "O_NOFOLLOW", 0)
++        | getattr(os, "O_BINARY", 0)
++    )
++    try:
++        fd = _open_in_directory(directory, temp.name, flags, 0o644)
++    except FileExistsError as exc:  # pragma: no cover - a random name that exists
++        raise WorkspaceFilesError(409, "the file is unavailable") from exc
++    except PermissionError as exc:
++        raise WorkspaceFilesError(403, "folder is not writable") from exc
++    except OSError as exc:
++        raise WorkspaceFilesError(400, "the file cannot be saved") from exc
++    real = _opened_real_path(fd, temp, root)
++    if real is None or _has_hidden_segment(Path(real).parent, root):
++        os.close(fd)
++        with suppress(OSError):
++            temp.unlink()
++        raise WorkspaceFilesError(403, "path is outside the current workspace")
++    return fd
++
++
++def _file_version(body: bytes) -> str:
++    """Identify the exact bytes a save was based on."""
++    return sha256(body).hexdigest()
++
++
++def read_workspace_text(
++    raw_path: str | None,
++    *,
++    scope: WorkspaceScope,
++    max_bytes: int = MAX_EDIT_BYTES,
++) -> dict[str, Any]:
++    """Return the text and the version of one file for the editor."""
++    root = workspace_root(scope)
++    resolved = _resolve_within_root(raw_path, root, strict=True, forbid_links=True)
++    if _has_hidden_segment(resolved, root):
++        raise WorkspaceFilesError(403, "hidden files cannot be edited")
++    if resolved.is_dir():
++        raise WorkspaceFilesError(404, "file not found")
++    fd = _open_existing_file(resolved, root, os.O_RDONLY | getattr(os, "O_BINARY", 0))
++    try:
++        with os.fdopen(fd, "rb", closefd=False) as handle:
++            body = handle.read(max_bytes + 1)
++    finally:
++        os.close(fd)
++    if len(body) > max_bytes:
++        raise WorkspaceFilesError(413, f"only files up to {max_bytes:,} bytes can be edited")
++    try:
++        content = body.decode("utf-8")
++    except UnicodeDecodeError as exc:
++        raise WorkspaceFilesError(415, "only text files can be edited") from exc
++    if _TEXT_CONTROL_RE.search(body):
++        raise WorkspaceFilesError(415, "only text files can be edited")
++    return {
++        "path": _relative_posix(resolved, root),
++        "content": content,
++        "version": _file_version(body),
++        "size": len(body),
++    }
++
++
++def write_workspace_text(
++    raw_path: str | None,
++    content: object,
++    version: object,
++    *,
++    scope: WorkspaceScope,
++    max_bytes: int = MAX_EDIT_BYTES,
++) -> dict[str, Any]:
++    """Replace one text file, refusing when it changed since it was opened.
++
++    The new text goes to a temporary sibling first and is moved over the file
++    only when it is complete and the file still holds the version that was
++    opened, so a failed save never leaves a truncated or mixed file behind.
++    """
++    root = workspace_root(scope)
++    resolved = _resolve_within_root(raw_path, root, strict=True, forbid_links=True)
++    if _has_hidden_segment(resolved, root):
++        raise WorkspaceFilesError(403, "hidden files cannot be edited")
++    if resolved.is_dir():
++        raise WorkspaceFilesError(404, "file not found")
++    if not isinstance(content, str):
++        raise WorkspaceFilesError(400, "content must be text")
++    if not isinstance(version, str) or not version:
++        raise WorkspaceFilesError(400, "a version is required")
++    try:
++        data = content.encode("utf-8")
++    except UnicodeEncodeError as exc:
++        raise WorkspaceFilesError(400, "content must be text") from exc
++    if len(data) > max_bytes:
++        raise WorkspaceFilesError(413, f"only files up to {max_bytes:,} bytes can be edited")
++
++    def read_opened(handle_fd: int) -> bytes:
++        os.lseek(handle_fd, 0, os.SEEK_SET)
++        with os.fdopen(handle_fd, "rb", closefd=False) as handle:
++            return handle.read(max_bytes + 1)
++
++    fd = _open_existing_file(resolved, root, os.O_RDONLY | getattr(os, "O_BINARY", 0))
++    temp = resolved.parent / f".edit-{os.urandom(8).hex()}.tmp"
++    ready = False
++    try:
++        current = read_opened(fd)
++        if len(current) > max_bytes:
++            raise WorkspaceFilesError(413, f"only files up to {max_bytes:,} bytes can be edited")
++        if _file_version(current) != version:
++            raise WorkspaceFilesError(409, "the file changed since it was opened")
++        if current != data:
++            temp_fd = _open_new_text_file(resolved.parent, temp, root)
++            try:
++                written = 0
++                while written < len(data):
++                    written += os.write(temp_fd, data[written:])
++                os.fsync(temp_fd)
++            except OSError as exc:
++                raise WorkspaceFilesError(400, "the file cannot be saved") from exc
++            finally:
++                os.close(temp_fd)
++            # The version is read again through the handle the file was opened
++            # with, right before the replace: a change made while the temporary
++            # file was written is still refused.
++            if _file_version(read_opened(fd)) != version:
++                raise WorkspaceFilesError(409, "the file changed since it was opened")
++            real = _opened_real_path(fd, resolved, root)
++            if real is None or os.path.normcase(real) != os.path.normcase(os.fspath(resolved)):
++                raise WorkspaceFilesError(403, "path is outside the current workspace")
++            if not _is_inside(resolved.parent, root) or _has_hidden_segment(resolved, root):
++                raise WorkspaceFilesError(403, "path is outside the current workspace")
++            ready = True
++    finally:
++        # Windows refuses to replace a file that is still open here, so the
++        # handle is closed once every check on it is done.
++        os.close(fd)
++        if not ready:
++            with suppress(OSError):
++                temp.unlink()
++    if ready:
++        try:
++            os.replace(temp, resolved)
++        except PermissionError as exc:
++            with suppress(OSError):
++                temp.unlink()
++            raise WorkspaceFilesError(403, "the file is not writable") from exc
++        except OSError as exc:
++            with suppress(OSError):
++                temp.unlink()
++            raise WorkspaceFilesError(400, "the file cannot be saved") from exc
++    return {
++        "path": _relative_posix(resolved, root),
++        "version": _file_version(data),
++        "size": len(data),
++    }
++
++
+ def sanitize_upload_name(raw_name: str | None) -> str:
+     """Reduce a client file name to a single safe path component."""
+     name = (raw_name or "").strip()
+@@ -407,6 +830,7 @@ def resolve_upload_target(
+     raw_name: str | None,
+     *,
+     scope: WorkspaceScope,
++    overwrite: bool = False,
+ ) -> Path:
+     """Resolve a new file path inside the workspace, refusing any existing target."""
+     root = workspace_root(scope)
+@@ -420,10 +844,70 @@ def resolve_upload_target(
+     if not _is_inside(target.parent, root):
+         raise WorkspaceFilesError(403, "path is outside the current workspace")
+     if os.path.lexists(target):
+-        raise WorkspaceFilesError(409, "a file with this name already exists")
++        if not overwrite:
++            raise WorkspaceFilesError(409, "a file with this name already exists")
++        info = os.lstat(target)
++        if _is_link(info):
++            raise WorkspaceFilesError(403, "symbolic links are not supported")
++        if not stat.S_ISREG(info.st_mode):
++            raise WorkspaceFilesError(409, "a folder with this name already exists")
+     return target
+ 
+ 
++def _open_upload_replacement(
++    directory: str | None,
++    name: str | None,
++    *,
++    scope: WorkspaceScope,
++) -> tuple[Path, Path, int]:
++    """Create a temporary sibling that replaces an existing target when complete."""
++    root = workspace_root(scope)
++    target = resolve_upload_target(directory, name, scope=scope, overwrite=True)
++    temp = target.parent / f".upload-{os.urandom(8).hex()}.tmp"
++    flags = (
++        os.O_WRONLY
++        | os.O_CREAT
++        | os.O_EXCL
++        | getattr(os, "O_NOFOLLOW", 0)
++        | getattr(os, "O_BINARY", 0)
++    )
++    try:
++        fd = _open_in_directory(temp.parent, temp.name, flags, 0o644)
++    except FileExistsError as exc:  # pragma: no cover - a random name that exists
++        raise WorkspaceFilesError(409, "upload target is unavailable") from exc
++    except PermissionError as exc:
++        raise WorkspaceFilesError(403, "folder is not writable") from exc
++    except OSError as exc:
++        raise WorkspaceFilesError(400, "upload target is unavailable") from exc
++    real = _opened_real_path(fd, temp, root)
++    if real is None or _has_hidden_segment(Path(real).parent, root):
++        os.close(fd)
++        temp.unlink(missing_ok=True)
++        raise WorkspaceFilesError(403, "path is outside the current workspace")
++    return target, temp, fd
++
++
++def _replace_upload_target(temp: Path, target: Path, root: Path) -> None:
++    """Move a finished upload over its target without following a link."""
++    if not _is_inside(target.parent, root) or _has_hidden_segment(target.parent, root):
++        raise WorkspaceFilesError(403, "uploads into hidden folders are not allowed")
++    try:
++        info = os.lstat(target)
++    except FileNotFoundError:
++        info = None
++    except OSError as exc:
++        raise WorkspaceFilesError(400, "upload target is unavailable") from exc
++    if info is not None and not stat.S_ISREG(info.st_mode):
++        raise WorkspaceFilesError(409, "a folder with this name already exists")
++    try:
++        # A link in the way is replaced itself; its target is never opened.
++        os.replace(temp, target)
++    except PermissionError as exc:
++        raise WorkspaceFilesError(403, "folder is not writable") from exc
++    except OSError as exc:
++        raise WorkspaceFilesError(400, "upload target is unavailable") from exc
++
++
+ def _open_new_upload_file(
+     directory: str | None,
+     name: str | None,
+@@ -470,14 +954,24 @@ async def store_workspace_upload(
+     name: str | None,
+     size: int,
+     max_bytes: int,
++    overwrite: bool = False,
+ ) -> dict[str, Any]:
+-    """Write one streamed upload without ever overwriting or following a link."""
++    """Write one streamed upload without ever overwriting or following a link.
++
++    An explicit overwrite writes a temporary sibling first and only moves it
++    over the target once the whole body is stored, so a failed upload leaves
++    the existing file as it was.
++    """
+     if size <= 0:
+         raise WorkspaceFilesError(400, "empty files cannot be uploaded")
+     if size > max_bytes:
+         raise WorkspaceFilesError(413, f"file exceeds the {max_bytes:,} byte upload limit")
+     root = workspace_root(scope)
+-    target, fd = await asyncio.to_thread(_open_new_upload_file, directory, name, scope=scope)
++    if overwrite:
++        target, temp, fd = await asyncio.to_thread(_open_upload_replacement, directory, name, scope=scope)
++    else:
++        target, fd = await asyncio.to_thread(_open_new_upload_file, directory, name, scope=scope)
++        temp = target
+     stored = False
+     try:
+         with os.fdopen(fd, "wb") as output:
+@@ -490,8 +984,10 @@ async def store_workspace_upload(
+             if received != size:
+                 raise WorkspaceFilesError(400, "incomplete upload body")
+             await asyncio.to_thread(output.flush)
++        if overwrite:
++            await asyncio.to_thread(_replace_upload_target, temp, target, root)
+         stored = True
+     finally:
+         if not stored:
+-            await asyncio.to_thread(target.unlink, missing_ok=True)
++            await asyncio.to_thread(temp.unlink, missing_ok=True)
+     return {"name": target.name, "path": _relative_posix(target, root), "size": size}
+diff --git a/nanobot/webui/workspace_files_http.py b/nanobot/webui/workspace_files_http.py
+index af0c4f2f0..1c1f2c698 100644
+--- a/nanobot/webui/workspace_files_http.py
++++ b/nanobot/webui/workspace_files_http.py
+@@ -1,15 +1,17 @@
+-"""Body-capable upload into one chat's workspace scope.
++"""Body-capable file routes for one chat's workspace scope.
+ 
+-The WebSocket listener routes POST /api/sessions/<key>/files/upload here, so
+-the same authenticated WebUI client that reads the file routes can add a file.
++The WebSocket listener routes POST /api/sessions/<key>/files/... here, so the
++same authenticated WebUI client that reads the file routes can add a file and
++run the optional file actions the gateway configuration enables.
+ """
+ 
+ from __future__ import annotations
+ 
+ import asyncio
++import json
+ import re
+-from collections.abc import AsyncIterator
+-from typing import TYPE_CHECKING
++from collections.abc import AsyncIterator, Callable
++from typing import TYPE_CHECKING, Any
+ from urllib.parse import unquote
+ 
+ from aiohttp import web
+@@ -17,7 +19,16 @@ from aiohttp import web
+ from nanobot.channels.websocket.attachment_policy import AttachmentIngressLimits
+ from nanobot.webui.http_utils import bearer_token, trusted_proxy_peer
+ from nanobot.webui.session_identity import is_webui_session_key
+-from nanobot.webui.workspace_files import WorkspaceFilesError, store_workspace_upload
++from nanobot.webui.workspace_files import (
++    WorkspaceFilesActionsConfig,
++    WorkspaceFilesError,
++    create_workspace_folder,
++    move_workspace_entry,
++    require_files_action,
++    store_workspace_upload,
++    trash_workspace_entry,
++    write_workspace_text,
++)
+ 
+ if TYPE_CHECKING:
+     from nanobot.channels.websocket.runtime import WebSocketConfig
+@@ -25,8 +36,22 @@ if TYPE_CHECKING:
+     from nanobot.webui.workspaces import WebUIWorkspaceController
+ 
+ UPLOAD_PATH_RE = re.compile(r"^/api/sessions/([^/]+)/files/upload$")
++ACTION_PATH_RE = re.compile(r"^/api/sessions/([^/]+)/files/(mkdir|move|delete|content)$")
+ FILE_NAME_HEADER = "X-File-Name"
+ _CHUNK_BYTES = 64 * 1024
++# A text file is sent as JSON, where escaping can make the body larger than the file.
++MAX_JSON_BODY_BYTES = 4 * 1024 * 1024
++_ACTION_SWITCHES = {
++    "mkdir": "create_folders",
++    "move": "rename_move",
++    "delete": "delete",
++    "content": "edit_text",
++}
++
++
++def _text_field(body: dict[str, Any], key: str) -> str | None:
++    value = body.get(key)
++    return value if isinstance(value, str) else None
+ 
+ 
+ class WorkspaceFilesHTTP:
+@@ -38,14 +63,19 @@ class WorkspaceFilesHTTP:
+         config: WebSocketConfig,
+         workspaces: WebUIWorkspaceController,
+         limits: AttachmentIngressLimits,
++        files_actions: Callable[[], WorkspaceFilesActionsConfig],
+     ) -> None:
+         self.tokens = tokens
+         self.config = config
+         self.workspaces = workspaces
+         self.limits = limits
++        self.files_actions = files_actions
+ 
+     def matches(self, request: web.BaseRequest) -> bool:
+-        return request.method == "POST" and UPLOAD_PATH_RE.match(request.path) is not None
++        return request.method == "POST" and (
++            UPLOAD_PATH_RE.match(request.path) is not None
++            or ACTION_PATH_RE.match(request.path) is not None
++        )
+ 
+     async def handle(self, request: web.BaseRequest) -> web.StreamResponse:
+         response = await self._handle(request)
+@@ -56,13 +86,23 @@ class WorkspaceFilesHTTP:
+ 
+     async def _handle(self, request: web.BaseRequest) -> web.StreamResponse:
+         match = UPLOAD_PATH_RE.match(request.path)
++        if match is not None:
++            return await self._upload(request, match.group(1))
++        match = ACTION_PATH_RE.match(request.path)
+         if match is None:
+             return web.json_response({"error": "not found"}, status=404)
+-        if not (self.tokens.valid_api_token(bearer_token(request.headers))
+-                or trusted_proxy_peer(request.remote, request.headers, self.config)):
++        return await self._action(request, match.group(1), match.group(2))
++
++    def _authorized(self, request: web.BaseRequest) -> bool:
++        return bool(
++            self.tokens.valid_api_token(bearer_token(request.headers))
++            or trusted_proxy_peer(request.remote, request.headers, self.config)
++        )
++
++    async def _upload(self, request: web.BaseRequest, session_key: str) -> web.StreamResponse:
++        if not self._authorized(request):
+             return web.json_response({"error": "unauthorized"}, status=401)
+         # aiohttp has already percent-decoded request.path, exactly once.
+-        session_key = match.group(1)
+         if not is_webui_session_key(session_key):
+             return web.json_response({"error": "session not found"}, status=404)
+         if request.headers.get("Content-Encoding") or request.headers.get("Transfer-Encoding"):
+@@ -72,6 +112,7 @@ class WorkspaceFilesHTTP:
+         size = request.content_length
+         if size is None or size <= 0:
+             return web.json_response({"error": "a content length is required"}, status=400)
++        overwrite = request.query.get("overwrite") == "1"
+ 
+         async def body() -> AsyncIterator[bytes]:
+             # aiohttp answers Expect: 100-continue itself when the body is read.
+@@ -79,6 +120,9 @@ class WorkspaceFilesHTTP:
+                 yield chunk
+ 
+         try:
++            actions = await asyncio.to_thread(self.files_actions)
++            if overwrite:
++                require_files_action(actions, "overwrite_uploads")
+             scope = await asyncio.to_thread(self.workspaces.scope_for_session_key, session_key)
+             stored = await store_workspace_upload(
+                 body(),
+@@ -87,6 +131,7 @@ class WorkspaceFilesHTTP:
+                 name=unquote(request.headers.get(FILE_NAME_HEADER, "")),
+                 size=size,
+                 max_bytes=self.limits.max_file_bytes,
++                overwrite=overwrite,
+             )
+         except WorkspaceFilesError as exc:
+             return web.json_response({"error": exc.message}, status=exc.status)
+@@ -95,3 +140,52 @@ class WorkspaceFilesHTTP:
+         except OSError:
+             return web.json_response({"error": "upload failed"}, status=500)
+         return web.json_response(stored, status=201)
++
++    async def _action(
++        self, request: web.BaseRequest, session_key: str, action: str,
++    ) -> web.StreamResponse:
++        if not self._authorized(request):
++            return web.json_response({"error": "unauthorized"}, status=401)
++        if not is_webui_session_key(session_key):
++            return web.json_response({"error": "session not found"}, status=404)
++        if request.headers.get("Content-Encoding") or request.headers.get("Transfer-Encoding"):
++            return web.json_response({"error": "unsupported framing"}, status=400)
++        try:
++            actions = await asyncio.to_thread(self.files_actions)
++            require_files_action(actions, _ACTION_SWITCHES[action])
++        except WorkspaceFilesError as exc:
++            return web.json_response({"error": exc.message}, status=exc.status)
++        raw = await request.content.read(MAX_JSON_BODY_BYTES + 1)
++        if len(raw) > MAX_JSON_BODY_BYTES:
++            return web.json_response({"error": "request body is too large"}, status=413)
++        try:
++            body = json.loads(raw)
++        except (UnicodeDecodeError, ValueError):
++            return web.json_response({"error": "invalid JSON body"}, status=400)
++        if not isinstance(body, dict):
++            return web.json_response({"error": "invalid JSON body"}, status=400)
++        try:
++            scope = await asyncio.to_thread(self.workspaces.scope_for_session_key, session_key)
++            if action == "mkdir":
++                result = await asyncio.to_thread(
++                    create_workspace_folder, _text_field(body, "path"), _text_field(body, "name"), scope=scope,
++                )
++            elif action == "move":
++                result = await asyncio.to_thread(
++                    move_workspace_entry, _text_field(body, "path"), _text_field(body, "target"), scope=scope,
++                )
++            elif action == "delete":
++                result = await asyncio.to_thread(trash_workspace_entry, _text_field(body, "path"), scope=scope)
++            else:
++                result = await asyncio.to_thread(
++                    write_workspace_text,
++                    _text_field(body, "path"),
++                    body.get("content"),
++                    body.get("version"),
++                    scope=scope,
++                )
++        except WorkspaceFilesError as exc:
++            return web.json_response({"error": exc.message}, status=exc.status)
++        except OSError:
++            return web.json_response({"error": "the action failed"}, status=500)
++        return web.json_response(result)
+diff --git a/nanobot/webui/ws_http.py b/nanobot/webui/ws_http.py
+index 140bf7cfc..a2019f42d 100644
+--- a/nanobot/webui/ws_http.py
++++ b/nanobot/webui/ws_http.py
+@@ -154,9 +154,12 @@ from nanobot.webui.transcript import (
+ )
+ from nanobot.webui.workspace_browser import browse_workspace_directories, workspace_locations
+ from nanobot.webui.workspace_files import (
++    WorkspaceFilesActionsConfig,
+     WorkspaceFilesError,
+     attachment_disposition,
+     read_workspace_file,
++    read_workspace_text,
++    require_files_action,
+     workspace_files_listing,
+     workspace_files_search,
+ )
+@@ -236,6 +239,7 @@ _SESSION_FILE_PREVIEW_RE = re.compile(r"^/api/sessions/([^/]+)/file-preview$")
+ _SESSION_FILES_RE = re.compile(r"^/api/sessions/([^/]+)/files$")
+ _SESSION_FILES_SEARCH_RE = re.compile(r"^/api/sessions/([^/]+)/files/search$")
+ _SESSION_FILE_DOWNLOAD_RE = re.compile(r"^/api/sessions/([^/]+)/files/download$")
++_SESSION_FILE_CONTENT_RE = re.compile(r"^/api/sessions/([^/]+)/files/content$")
+ _SESSION_AUTOMATIONS_RE = re.compile(r"^/api/sessions/([^/]+)/automations$")
+ _SESSION_SUBAGENT_THREAD_RE = re.compile(r"/api/sessions/([^/]+)/subagents/([^/]+)/webui-thread")
+ _SESSION_SUBAGENTS_RE = re.compile(r"/api/sessions/([^/]+)/subagents")
+@@ -411,6 +415,7 @@ class GatewayHTTPHandler:
+         workspaces: WebUIWorkspaceController,
+         settings: WebUISettingsServices,
+         skills_workspace_path: Path,
++        files_actions: Callable[[], WorkspaceFilesActionsConfig],
+         disabled_skills: set[str] | None = None,
+         automation_routes: WebUIAutomationRoutes,
+         channel_feature_action: Callable[..., Any] | None = None,
+@@ -439,6 +444,7 @@ class GatewayHTTPHandler:
+         self.ingress = ingress
+         self.workspaces = workspaces
+         self.settings = settings
++        self.files_actions = files_actions
+         from nanobot.webui.remote_instances import RemoteInstances
+ 
+         self.remote_instances = RemoteInstances(
+@@ -879,6 +885,10 @@ class GatewayHTTPHandler:
+         if m:
+             return await asyncio.to_thread(self._handle_workspace_file_download, request, m.group(1))
+ 
++        m = _SESSION_FILE_CONTENT_RE.match(got)
++        if m:
++            return await asyncio.to_thread(self._handle_workspace_file_content, request, m.group(1))
++
+         m = _SESSION_AUTOMATIONS_RE.match(got)
+         if m:
+             return await asyncio.to_thread(self._handle_session_automations, request, m.group(1))
+@@ -1491,6 +1501,7 @@ class GatewayHTTPHandler:
+                 _query_first(query, "path") or "",
+                 scope=scope,
+                 show_hidden=_query_first(query, "hidden") == "1",
++                actions=self.files_actions(),
+             )
+         except WorkspaceFilesError as e:
+             return _http_error(e.status, e.message)
+@@ -1540,6 +1551,22 @@ class GatewayHTTPHandler:
+             ],
+         )
+ 
++    def _handle_workspace_file_content(self, request: WsRequest, key: str) -> Response:
++        decoded_key = self._authorize_websocket_session(request, key)
++        if isinstance(decoded_key, Response):
++            return decoded_key
++        try:
++            require_files_action(self.files_actions(), "edit_text")
++            scope = self.workspaces.scope_for_session_key(decoded_key)
++            payload = read_workspace_text(_query_first(_parse_query(request.path), "path"), scope=scope)
++        except WorkspaceFilesError as e:
++            return _http_error(e.status, e.message)
++        return _http_json_response(
++            payload,
++            accept_encoding=_combined_list_header(request.headers, "Accept-Encoding"),
++            extra_headers=_NO_STORE_HEADERS,
++        )
++
+     def _handle_session_automations(self, request: WsRequest, key: str) -> Response:
+         decoded_key = self._authorize_websocket_session(request, key)
+         if isinstance(decoded_key, Response):
+diff --git a/tests/channels/test_channel_setup.py b/tests/channels/test_channel_setup.py
+index f778703b6..23c2c42b6 100644
+--- a/tests/channels/test_channel_setup.py
++++ b/tests/channels/test_channel_setup.py
+@@ -41,6 +41,12 @@ INTERNAL_CHANNEL_FIELDS = {
+     "whatsapp": {"databasePath", "lidMappings"},
+     "websocket": {
+         "allowFrom",
++        # Edited in Settings -> Capabilities, not in the channel setup form.
++        "filesActions.createFolders",
++        "filesActions.delete",
++        "filesActions.editText",
++        "filesActions.overwriteUploads",
++        "filesActions.renameMove",
+         "host",
+         "maxMessageBytes",
+         "path",
+diff --git a/tests/config/test_websocket_files_actions.py b/tests/config/test_websocket_files_actions.py
+new file mode 100644
+index 000000000..5cf4dbe83
+--- /dev/null
++++ b/tests/config/test_websocket_files_actions.py
+@@ -0,0 +1,110 @@
++import json
++from pathlib import Path
++
++import pytest
++
++from nanobot.channels.websocket.runtime import WebSocketConfig
++from nanobot.config.loader import load_config, save_config
++from nanobot.config.schema import Config
++from nanobot.webui import settings_capabilities
++from nanobot.webui.settings_contracts import MutationParams, WebUISettingsError
++from nanobot.webui.workspace_files import (
++    WorkspaceFilesActionsConfig,
++    workspace_files_actions,
++)
++
++_OFF = {
++    "createFolders": False,
++    "renameMove": False,
++    "editText": False,
++    "overwriteUploads": False,
++    "delete": False,
++}
++
++
++def test_every_files_action_is_off_by_default() -> None:
++    assert WebSocketConfig().files_actions.model_dump(by_alias=True) == _OFF
++    assert workspace_files_actions(Config()) == WorkspaceFilesActionsConfig()
++    assert workspace_files_actions(Config.model_validate({"channels": {"websocket": {}}})) == (
++        WorkspaceFilesActionsConfig()
++    )
++
++
++def test_switches_are_read_from_the_websocket_channel_section() -> None:
++    config = Config.model_validate({
++        "channels": {"websocket": {"filesActions": {"delete": True, "editText": True}}},
++    })
++    assert workspace_files_actions(config).model_dump(by_alias=True) == {
++        **_OFF, "delete": True, "editText": True,
++    }
++    # An unusable section leaves every action off rather than failing open.
++    broken = Config.model_validate({"channels": {"websocket": {"filesActions": "yes"}}})
++    assert workspace_files_actions(broken) == WorkspaceFilesActionsConfig()
++    # The channel config model carries the same switches.
++    parsed = WebSocketConfig.model_validate({"filesActions": {"renameMove": True}})
++    assert parsed.files_actions.rename_move is True
++    assert parsed.files_actions.delete is False
++
++
++def test_settings_update_stores_the_switches_without_touching_the_channel(tmp_path: Path) -> None:
++    path = tmp_path / "config.json"
++    path.write_text(
++        json.dumps({"channels": {"websocket": {"enabled": True, "port": 9000}}}),
++        encoding="utf-8",
++    )
++    config = load_config(path)
++    changed = settings_capabilities.update_file_actions_settings(
++        config, MutationParams({"delete": True, "createFolders": True, "editText": False}),
++    )
++    assert changed is True
++    save_config(config, path)
++    saved = json.loads(path.read_text(encoding="utf-8"))
++    assert saved["channels"]["websocket"] == {
++        "enabled": True,
++        "port": 9000,
++        "filesActions": {**_OFF, "createFolders": True, "delete": True},
++    }
++    assert workspace_files_actions(load_config(path)).model_dump(by_alias=True) == {
++        **_OFF, "createFolders": True, "delete": True,
++    }
++
++    # Saving the same values changes nothing.
++    assert settings_capabilities.update_file_actions_settings(
++        load_config(path), MutationParams({"delete": True}),
++    ) is False
++
++
++def test_settings_update_keeps_a_channel_section_that_is_not_a_dict() -> None:
++    class Channels:
++        def __init__(self, websocket: object) -> None:
++            self.websocket = websocket
++
++    class LoadedConfig:
++        def __init__(self, websocket: object) -> None:
++            self.channels = Channels(websocket)
++
++    # A section that arrives as a model keeps every other channel setting.
++    config = LoadedConfig(WebSocketConfig.model_validate({"enabled": True, "port": 9000}))
++    assert settings_capabilities.update_file_actions_settings(
++        config, MutationParams({"delete": True}),
++    ) is True
++    stored = config.channels.websocket
++    assert isinstance(stored, dict)
++    assert stored["enabled"] is True
++    assert stored["port"] == 9000
++    assert stored["filesActions"] == {**_OFF, "delete": True}
++
++    # A section that is neither a dict nor a model is refused, never flattened.
++    with pytest.raises(WebUISettingsError):
++        settings_capabilities.update_file_actions_settings(
++            LoadedConfig("nonsense"), MutationParams({"delete": True}),
++        )
++
++
++def test_settings_update_validates_its_input() -> None:
++    config = Config()
++    with pytest.raises(WebUISettingsError):
++        settings_capabilities.update_file_actions_settings(config, MutationParams({}))
++    with pytest.raises(WebUISettingsError):
++        settings_capabilities.update_file_actions_settings(config, MutationParams({"delete": "maybe"}))
++    assert workspace_files_actions(config) == WorkspaceFilesActionsConfig()
+diff --git a/webui/src/components/FilesPanel.tsx b/webui/src/components/FilesPanel.tsx
+index 3b4dde9b2..fba6b5122 100644
+--- a/webui/src/components/FilesPanel.tsx
++++ b/webui/src/components/FilesPanel.tsx
+@@ -3,18 +3,28 @@ import { useTranslation } from "react-i18next";
+ 
+ import { FilePreviewPanel } from "@/components/FilePreviewPanel";
+ import { Button } from "@/components/ui/button";
+-import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
++import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
++import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
++import { Input } from "@/components/ui/input";
+ import { IconSearchField } from "@/components/ui/search";
++import { Textarea } from "@/components/ui/textarea";
+ import { ToggleButton } from "@/components/ui/toggle-button";
+ import { useToast } from "@/components/ui/toast";
+ import { HoverHint } from "@/components/ui/tooltip";
+-import { ArrowUp, Download, FolderOpen, UpdateIcon } from "@/icons";
++import { ArrowUp, Download, Eye, File as FileIcon, FolderOpen, MoreHorizontal, UpdateIcon } from "@/icons";
+ import { ApiError } from "@/lib/api";
+ import {
+   MAX_DOWNLOAD_BYTES,
++  MAX_EDIT_BYTES,
++  NO_WORKSPACE_FILE_ACTIONS,
++  createWorkspaceFolder,
++  deleteWorkspaceEntry,
++  fetchWorkspaceFileText,
+   fetchWorkspaceFiles,
+   formatFileSize,
+   joinWorkspacePath,
++  moveWorkspaceEntry,
++  saveWorkspaceFileText,
+   searchWorkspaceFiles,
+   uploadWorkspaceFile,
+   workspaceFileDownloadUrl,
+@@ -40,7 +50,21 @@ interface FilesRow {
+   modified: string;
+ }
+ 
++/** One upload that met an existing name and waits for the user's decision. */
++interface PendingReplace {
++  file: File;
++  path: string;
++}
++
+ const SEARCH_DELAY_MS = 250;
++// A row keeps its size and date on one meta line, so the date drops its seconds.
++const MODIFIED_FORMAT: Intl.DateTimeFormatOptions = {
++  year: "numeric",
++  month: "2-digit",
++  day: "2-digit",
++  hour: "2-digit",
++  minute: "2-digit",
++};
+ 
+ function entryLabel(entry: WorkspaceFileEntry): string {
+   return entry.kind === "directory" ? `${entry.name}/` : entry.name;
+@@ -54,6 +78,13 @@ function breadcrumbText(path: string, root: string): string {
+   return `${segments[0]}/…/${segments.slice(-2).join("/")}`;
+ }
+ 
++/** The folder a search result lives in, relative to the folder that is open. */
++function relativeFolder(entryPath: string, name: string, openPath: string): string {
++  const folder = entryPath.slice(0, entryPath.length - name.length).replace(/\/$/, "");
++  if (folder === openPath) return "";
++  return folder.startsWith(`${openPath}/`) ? folder.slice(openPath.length + 1) : folder;
++}
++
+ function uploadErrorMessage(error: unknown, name: string, t: Translate): string {
+   if (error instanceof ApiError) {
+     if (error.status === 409) return t("files.exists", { name });
+@@ -62,6 +93,17 @@ function uploadErrorMessage(error: unknown, name: string, t: Translate): string
+   return t("files.uploadFailed");
+ }
+ 
++function actionErrorMessage(error: unknown, t: Translate, conflict: "exists" | "changed"): string {
++  if (error instanceof ApiError) {
++    if (error.status === 403) return t("files.actionDisabled");
++    if (error.status === 409) return conflict === "changed" ? t("files.changed") : t("files.actionExists");
++    if (error.status === 413 || error.status === 415) {
++      return t("files.notEditable", { limit: formatFileSize(MAX_EDIT_BYTES) });
++    }
++  }
++  return t("files.actionFailed");
++}
++
+ export function FilesPanel({ sessionKey, token }: FilesPanelProps) {
+   const { t } = useTranslation();
+   const showToast = useToast();
+@@ -84,6 +126,19 @@ export function FilesPanel({ sessionKey, token }: FilesPanelProps) {
+   const [searchFailed, setSearchFailed] = useState(false);
+   // The file shown in the viewer layered over this panel, if any.
+   const [viewerPath, setViewerPath] = useState<string | null>(null);
++  // The optional actions, one dialog each: nothing is sent until it is confirmed.
++  const [busy, setBusy] = useState(false);
++  const [folderOpen, setFolderOpen] = useState(false);
++  const [folderName, setFolderName] = useState("");
++  const [moveRow, setMoveRow] = useState<FilesRow | null>(null);
++  const [moveTarget, setMoveTarget] = useState("");
++  const [deleteRow, setDeleteRow] = useState<FilesRow | null>(null);
++  // Every upload that met an existing name, asked about one after another.
++  const [replaceQueue, setReplaceQueue] = useState<PendingReplace[]>([]);
++  // Bumped after an action, so a running search asks the gateway again.
++  const [searchNonce, setSearchNonce] = useState(0);
++  const [editor, setEditor] = useState<{ path: string; content: string; version: string } | null>(null);
++  const [editorDraft, setEditorDraft] = useState("");
+   // The folder on screen right now, for callbacks that outlive one render.
+   const viewRef = useRef({ path, showHidden });
+   viewRef.current = { path, showHidden };
+@@ -92,6 +147,8 @@ export function FilesPanel({ sessionKey, token }: FilesPanelProps) {
+     showToast?.({ message, tone, dedupeKey: `files:${tone}:${message}` });
+   }, [showToast]);
+ 
++  const refreshSearch = useCallback(() => setSearchNonce((value) => value + 1), []);
++
+   const load = useCallback(async (nextPath: string, hidden: boolean) => {
+     abortRef.current?.abort();
+     const controller = new AbortController();
+@@ -159,29 +216,128 @@ export function FilesPanel({ sessionKey, token }: FilesPanelProps) {
+       window.clearTimeout(timer);
+       controller.abort();
+     };
+-  }, [open, deepSearch, token, sessionKey, path, term, showHidden, report, t]);
++  }, [open, deepSearch, token, sessionKey, path, term, showHidden, searchNonce, report, t]);
++
++  // The gateway reports which optional actions it enforces; a button for a
++  // disabled one is never shown.
++  const actions = payload?.actions ?? NO_WORKSPACE_FILE_ACTIONS;
+ 
+   const upload = useCallback(async (files: FileList | null) => {
+     if (!files?.length) return;
+     setUploading(true);
++    const conflicts: PendingReplace[] = [];
+     try {
+       for (const file of Array.from(files)) {
+         try {
+           const stored = await uploadWorkspaceFile(token, sessionKey, path, file);
+           report(t("files.uploaded", { name: stored.name }), "success");
+         } catch (error: unknown) {
++          if (error instanceof ApiError && error.status === 409 && actions.overwriteUploads) {
++            // Replacing is allowed, but only after the user confirms it; the
++            // files after this one are still uploaded.
++            conflicts.push({ file, path });
++            continue;
++          }
+           report(uploadErrorMessage(error, file.name, t), "error");
+         }
+       }
+     } finally {
+       setUploading(false);
+       if (inputRef.current) inputRef.current.value = "";
++      if (conflicts.length) setReplaceQueue((queue) => [...queue, ...conflicts]);
+       // Reload only when the panel still shows the folder the upload went into;
+       // otherwise the folder the user opened would be replaced.
+       const view = viewRef.current;
+       if (view.path === path && view.showHidden === showHidden) void load(path, showHidden);
++      refreshSearch();
++    }
++  }, [actions.overwriteUploads, load, path, refreshSearch, report, sessionKey, showHidden, t, token]);
++
++  /** Run one confirmed action, then show the folder that is open again. */
++  const run = useCallback(async (
++    task: () => Promise<string>,
++    conflict: "exists" | "changed" = "exists",
++  ): Promise<boolean> => {
++    setBusy(true);
++    try {
++      report(await task(), "success");
++      // The action changed the folder, so a running search may be stale too.
++      refreshSearch();
++      return true;
++    } catch (error: unknown) {
++      report(actionErrorMessage(error, t, conflict), "error");
++      return false;
++    } finally {
++      setBusy(false);
++      const view = viewRef.current;
++      void load(view.path, view.showHidden);
++    }
++  }, [load, refreshSearch, report, t]);
++
++  const createFolder = useCallback(async () => {
++    const name = folderName.trim();
++    if (!name) return;
++    const done = await run(async () => {
++      const created = await createWorkspaceFolder(token, sessionKey, path, name);
++      return t("files.created", { name: created.name });
++    });
++    if (done) {
++      setFolderOpen(false);
++      setFolderName("");
++    }
++  }, [folderName, path, run, sessionKey, t, token]);
++
++  const moveEntry = useCallback(async () => {
++    const target = moveTarget.trim();
++    if (!moveRow || !target) return;
++    const done = await run(async () => {
++      const moved = await moveWorkspaceEntry(token, sessionKey, moveRow.path, target);
++      return t("files.moved", { name: moved.path });
++    });
++    if (done) setMoveRow(null);
++  }, [moveRow, moveTarget, run, sessionKey, t, token]);
++
++  const deleteEntry = useCallback(async () => {
++    if (!deleteRow) return;
++    const done = await run(async () => {
++      const removed = await deleteWorkspaceEntry(token, sessionKey, deleteRow.path);
++      return t("files.deleted", { name: removed.path });
++    });
++    if (done) setDeleteRow(null);
++  }, [deleteRow, run, sessionKey, t, token]);
++
++  const openEditor = useCallback(async (target: string) => {
++    try {
++      const opened = await fetchWorkspaceFileText(token, sessionKey, target);
++      setEditor({ path: opened.path, content: opened.content, version: opened.version });
++      setEditorDraft(opened.content);
++    } catch (error: unknown) {
++      report(actionErrorMessage(error, t, "changed"), "error");
+     }
+-  }, [load, path, report, sessionKey, showHidden, t, token]);
++  }, [report, sessionKey, t, token]);
++
++  const saveEditor = useCallback(async () => {
++    if (!editor) return;
++    const done = await run(async () => {
++      const saved = await saveWorkspaceFileText(token, sessionKey, editor.path, editorDraft, editor.version);
++      return t("files.saved", { name: saved.path });
++    }, "changed");
++    if (done) setEditor(null);
++  }, [editor, editorDraft, run, sessionKey, t, token]);
++
++  const replace = replaceQueue[0] ?? null;
++
++  const confirmReplace = useCallback(async () => {
++    const [current, ...rest] = replaceQueue;
++    if (!current) return;
++    const { file, path: directory } = current;
++    const done = await run(async () => {
++      const stored = await uploadWorkspaceFile(token, sessionKey, directory, file, true);
++      return t("files.replaced", { name: stored.name });
++    });
++    // The next conflicting file is asked about on its own.
++    if (done) setReplaceQueue(rest);
++  }, [replaceQueue, run, sessionKey, t, token]);
+ 
+   // The first listing tells whether this workspace accepts uploads.
+   const canUpload = payload?.can_upload === true;
+@@ -218,49 +374,125 @@ export function FilesPanel({ sessionKey, token }: FilesPanelProps) {
+     <li className="px-2 py-6 text-center text-xs text-muted-foreground">{message}</li>
+   );
+ 
++  const rowMenu = (row: FilesRow) => {
++    const canEdit = actions.editText && row.kind === "file";
++    if (!actions.renameMove && !canEdit && !actions.delete) return null;
++    return (
++      <DropdownMenu>
++        <DropdownMenuTrigger asChild>
++          <Button
++            type="button"
++            variant="ghost"
++            size="sm"
++            className="h-7 shrink-0 gap-1 px-2 text-xs"
++            aria-label={`${t("files.actions")} — ${row.label}`}
++            aria-haspopup="menu"
++            title={`${t("files.actions")} — ${row.label}`}
++          >
++            {/* A narrow panel shows the icon alone; the label stays for wide ones. */}
++            <MoreHorizontal className="h-3.5 w-3.5 sm:hidden" aria-hidden />
++            <span className="hidden sm:inline">{t("files.actions")}</span>
++          </Button>
++        </DropdownMenuTrigger>
++        <DropdownMenuContent align="end">
++          {actions.renameMove ? (
++            <DropdownMenuItem onSelect={() => { setMoveRow(row); setMoveTarget(row.path); }}>
++              {t("files.renameMove")}
++            </DropdownMenuItem>
++          ) : null}
++          {canEdit ? (
++            <DropdownMenuItem onSelect={() => { void openEditor(row.path); }}>
++              {t("files.edit")}
++            </DropdownMenuItem>
++          ) : null}
++          {actions.delete ? (
++            <DropdownMenuItem tone="destructive" onSelect={() => setDeleteRow(row)}>
++              {t("files.delete")}
++            </DropdownMenuItem>
++          ) : null}
++        </DropdownMenuContent>
++      </DropdownMenu>
++    );
++  };
++
+   const renderRow = (row: FilesRow) => {
++    const isDirectory = row.kind === "directory";
+     const tooLarge = row.size > MAX_DOWNLOAD_BYTES;
+     const name = row.label.split("/").pop() || row.label;
+-    const item = row.kind === "directory" ? (
+-      <li>
+-        <button
+-          type="button"
+-          onClick={() => setPath(row.path)}
+-          className="flex w-full items-start gap-2 rounded-control px-2 py-1.5 text-left text-[13px] hover:bg-foreground/[0.055]"
+-        >
+-          <FolderOpen className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+-          <span className="line-clamp-2 min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{row.label}</span>
+-        </button>
+-      </li>
+-    ) : (
+-      <li className="flex items-start gap-2 rounded-control px-2 py-1.5 text-[13px]">
+-        <span className="line-clamp-2 min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{row.label}</span>
+-        <span className="shrink-0 text-xs text-muted-foreground">{formatFileSize(row.size)}</span>
+-        <span className="shrink-0 text-xs text-muted-foreground">
+-          {new Date(row.modified).toLocaleString()}
+-        </span>
+-        {tooLarge ? (
+-          <span
+-            className="shrink-0 rounded-control px-1.5 py-1 text-xs text-muted-foreground/60"
+-            aria-disabled="true"
+-            title={t("files.downloadTooLarge", { limit: formatFileSize(MAX_DOWNLOAD_BYTES) })}
+-          >
+-            <Download className="mr-1 inline h-3.5 w-3.5" aria-hidden />
+-            {t("files.download")}
+-          </span>
+-        ) : (
+-          <a
+-            className="shrink-0 rounded-control px-1.5 py-1 text-xs underline"
+-            href={workspaceFileDownloadUrl(token, sessionKey, row.path)}
+-            download={name}
+-          >
+-            <Download className="mr-1 inline h-3.5 w-3.5" aria-hidden />
+-            {t("files.download")}
+-          </a>
+-        )}
+-        <Button type="button" variant="ghost" size="sm" onClick={() => setViewerPath(row.path)}>
+-          {t("files.preview")}
+-        </Button>
++    // A search result shows its own name; the folder it lives in goes to the meta line.
++    const shown = deepSearch ? name : row.label;
++    const Icon = isDirectory ? FolderOpen : FileIcon;
++    const meta = [
++      deepSearch ? relativeFolder(row.path, name, path) : "",
++      isDirectory ? "" : formatFileSize(row.size),
++      new Date(row.modified).toLocaleString(undefined, MODIFIED_FORMAT),
++    ].filter(Boolean).join(" · ");
++    const label = (
++      <span className="line-clamp-2 break-words [overflow-wrap:anywhere]">{shown}</span>
++    );
++    const item = (
++      <li className="rounded-control px-2 py-1.5 text-[13px]" data-testid="files-row">
++        {/* One line: the text column shrinks, the button group beside it never does. */}
++        <div className="flex items-center gap-2">
++          <div className="flex min-w-0 flex-1 items-start gap-2" data-testid="files-row-text">
++            <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
++            <div className="min-w-0 flex-1">
++              {isDirectory ? (
++                <button
++                  type="button"
++                  onClick={() => setPath(row.path)}
++                  className="block w-full min-w-0 rounded-control text-left hover:text-foreground"
++                >
++                  {label}
++                </button>
++              ) : label}
++              <span
++                className="block truncate text-xs text-muted-foreground"
++                data-testid="files-row-meta"
++              >
++                {meta}
++              </span>
++            </div>
++          </div>
++          <div className="flex shrink-0 items-center gap-1" data-testid="files-row-actions">
++            {!isDirectory && (tooLarge ? (
++              <span
++                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-control px-1.5 text-xs text-muted-foreground/60"
++                aria-disabled="true"
++                title={t("files.downloadTooLarge", { limit: formatFileSize(MAX_DOWNLOAD_BYTES) })}
++              >
++                <Download className="h-3.5 w-3.5" aria-hidden />
++                <span className="hidden sm:inline">{t("files.download")}</span>
++              </span>
++            ) : (
++              <a
++                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-control px-1.5 text-xs underline"
++                href={workspaceFileDownloadUrl(token, sessionKey, row.path)}
++                download={name}
++                aria-label={t("files.download")}
++                title={t("files.download")}
++              >
++                <Download className="h-3.5 w-3.5" aria-hidden />
++                <span className="hidden sm:inline">{t("files.download")}</span>
++              </a>
++            ))}
++            {!isDirectory && (
++              <Button
++                type="button"
++                variant="ghost"
++                size="sm"
++                className="h-7 shrink-0 gap-1 px-2 text-xs"
++                aria-label={t("files.preview")}
++                title={t("files.preview")}
++                onClick={() => setViewerPath(row.path)}
++              >
++                <Eye className="h-3.5 w-3.5 sm:hidden" aria-hidden />
++                <span className="hidden sm:inline">{t("files.preview")}</span>
++              </Button>
++            )}
++            {rowMenu(row)}
++          </div>
++        </div>
+       </li>
+     );
+     // The whole row shows the full name, on hover and whenever it holds focus.
+@@ -317,6 +549,17 @@ export function FilesPanel({ sessionKey, token }: FilesPanelProps) {
+               <ToggleButton checked={showHidden} onChange={setShowHidden} label={t("files.hidden")} />
+               <span>{t("files.hidden")}</span>
+             </label>
++            {actions.createFolders ? (
++              <Button
++                type="button"
++                variant="ghost"
++                size="sm"
++                disabled={!canUpload || busy}
++                onClick={() => setFolderOpen(true)}
++              >
++                {t("files.newFolder")}
++              </Button>
++            ) : null}
+             <Button
+               type="button"
+               size="sm"
+@@ -404,6 +647,90 @@ export function FilesPanel({ sessionKey, token }: FilesPanelProps) {
+           </div>
+         </DialogContent>
+       </Dialog>
++      <Dialog open={folderOpen} onOpenChange={(next) => { setFolderOpen(next); if (!next) setFolderName(""); }}>
++        <DialogContent className="max-w-sm">
++          <DialogTitle>{t("files.newFolder")}</DialogTitle>
++          <DialogDescription className="sr-only">{t("files.folderName")}</DialogDescription>
++          <Input
++            value={folderName}
++            aria-label={t("files.folderName")}
++            autoFocus
++            onChange={(event) => setFolderName(event.target.value)}
++            onKeyDown={(event) => { if (event.key === "Enter") void createFolder(); }}
++          />
++          <DialogFooter>
++            <Button type="button" variant="outline" onClick={() => setFolderOpen(false)}>{t("common.cancel")}</Button>
++            <Button type="button" disabled={busy || !folderName.trim()} onClick={() => void createFolder()}>
++              {t("files.create")}
++            </Button>
++          </DialogFooter>
++        </DialogContent>
++      </Dialog>
++      <Dialog open={moveRow !== null} onOpenChange={(next) => { if (!next) setMoveRow(null); }}>
++        <DialogContent className="max-w-md">
++          <DialogTitle>{t("files.renameMove")}</DialogTitle>
++          <DialogDescription>{t("files.moveHelp")}</DialogDescription>
++          <Input
++            value={moveTarget}
++            aria-label={t("files.targetPath")}
++            autoFocus
++            onChange={(event) => setMoveTarget(event.target.value)}
++            onKeyDown={(event) => { if (event.key === "Enter") void moveEntry(); }}
++          />
++          <DialogFooter>
++            <Button type="button" variant="outline" onClick={() => setMoveRow(null)}>{t("common.cancel")}</Button>
++            <Button type="button" disabled={busy || !moveTarget.trim()} onClick={() => void moveEntry()}>
++              {t("files.save")}
++            </Button>
++          </DialogFooter>
++        </DialogContent>
++      </Dialog>
++      <Dialog open={deleteRow !== null} onOpenChange={(next) => { if (!next) setDeleteRow(null); }}>
++        <DialogContent className="max-w-md">
++          <DialogTitle>{t("files.deleteTitle", { name: deleteRow?.label ?? "" })}</DialogTitle>
++          <DialogDescription>{t("files.deleteDescription")}</DialogDescription>
++          <DialogFooter>
++            <Button type="button" variant="outline" onClick={() => setDeleteRow(null)}>{t("common.cancel")}</Button>
++            <Button type="button" variant="destructive" disabled={busy} onClick={() => void deleteEntry()}>
++              {t("files.delete")}
++            </Button>
++          </DialogFooter>
++        </DialogContent>
++      </Dialog>
++      <Dialog open={replace !== null} onOpenChange={(next) => { if (!next) setReplaceQueue([]); }}>
++        <DialogContent className="max-w-md">
++          <DialogTitle>{t("files.replaceTitle", { name: replace?.file.name ?? "" })}</DialogTitle>
++          <DialogDescription>{t("files.replaceDescription")}</DialogDescription>
++          <DialogFooter>
++            <Button type="button" variant="outline" onClick={() => setReplaceQueue([])}>{t("common.cancel")}</Button>
++            <Button type="button" variant="destructive" disabled={busy} onClick={() => void confirmReplace()}>
++              {t("files.replace")}
++            </Button>
++          </DialogFooter>
++        </DialogContent>
++      </Dialog>
++      <Dialog open={editor !== null} onOpenChange={(next) => { if (!next) setEditor(null); }}>
++        <DialogContent className="flex max-h-[85vh] w-[min(40rem,calc(100vw-2rem))] max-w-none flex-col gap-3 sm:w-[min(56rem,calc(100vw-4rem))]">
++          <DialogTitle className="min-w-0 break-words pr-8">{editor?.path ?? ""}</DialogTitle>
++          <DialogDescription className="sr-only">{t("files.editorDescription")}</DialogDescription>
++          <Textarea
++            value={editorDraft}
++            aria-label={t("files.edit")}
++            spellCheck={false}
++            disabled={busy}
++            onChange={(event) => setEditorDraft(event.target.value)}
++            className="min-h-[16rem] flex-1 resize-none font-mono text-[13px] leading-6"
++          />
++          <DialogFooter>
++            <Button type="button" variant="outline" disabled={busy} onClick={() => setEditor(null)}>
++              {t("files.discard")}
++            </Button>
++            <Button type="button" disabled={busy} onClick={() => void saveEditor()}>
++              {busy ? t("files.saving") : t("files.save")}
++            </Button>
++          </DialogFooter>
++        </DialogContent>
++      </Dialog>
+     </>
+   );
+ }
+diff --git a/webui/src/components/settings/SettingsPage.tsx b/webui/src/components/settings/SettingsPage.tsx
+index 716c2a1b4..2d9ef2512 100644
+--- a/webui/src/components/settings/SettingsPage.tsx
++++ b/webui/src/components/settings/SettingsPage.tsx
+@@ -16,6 +16,7 @@ import { SettingsSectionSkeleton } from "@/components/settings/shared/SettingsSe
+ import { SkillsCatalogPage, useSkillsCatalogSearch } from "@/components/settings/SkillsCatalogSettings";
+ import { CatalogSearch, CatalogSectionTransitionContext } from "@/components/settings/shared/CatalogToolbar";
+ import { ImageGenerationSettings } from "@/components/settings/capabilities/ImageGenerationSettings";
++import { FileActionsSettings } from "@/components/settings/capabilities/FileActionsSettings";
+ import { AdvancedSettings } from "@/components/settings/capabilities/SecuritySettings";
+ import { TranscriptionSettings } from "@/components/settings/capabilities/TranscriptionSettings";
+ import { WebSettings } from "@/components/settings/capabilities/WebSettings";
+@@ -148,6 +149,7 @@ export function SettingsPage({
+     closeProviderOAuthFlow,
+     error,
+     featureCatalog,
++    fileActionsDirty,
+     hostEngineApplying,
+     imageGenerationDirty,
+     loading,
+@@ -203,6 +205,7 @@ export function SettingsPage({
+     ["runtime", [controller.runtimeConfigState.editOwner("runtime")]],
+     ["advanced", [controller.safetyEdits, controller.runtimeConfigState.editOwner("advanced")]],
+     ["capabilities", [
++      controller.fileActionsEdits,
+       controller.imageEdits,
+       controller.transcriptionEdits,
+       controller.webEdits,
+@@ -397,6 +400,15 @@ export function SettingsPage({
+               enabled={state.value("agents.defaults.dream.enabled") === true}
+               disabled={restartInProgress || state.saving === "memory" || !settings.runtime_config} error={state.errors.memory}
+               onChange={(enabled) => toggleRuntime("agents.defaults.dream.enabled", enabled)} />
++            <FileActionsSettings
++              editCompletion={controller.fileActionsEdits}
++              error={capabilityState.capabilityErrors.files}
++              form={capabilityState.fileActionsForm}
++              dirty={fileActionsDirty}
++              saving={capabilityState.fileActionsSaving}
++              onChangeForm={capabilityState.setFileActionsForm}
++              onSave={capabilityActions.saveFileActionsSettings}
++            />
+             {!settings.runtime_config ? <p className="settings-list-inset text-[13px] text-muted-foreground">{t("settings.runtimeConfig.unavailable")}</p> : null}
+           </section>
+         );
+diff --git a/webui/src/components/settings/capabilities/FileActionsSettings.tsx b/webui/src/components/settings/capabilities/FileActionsSettings.tsx
+new file mode 100644
+index 000000000..da57d03b3
+--- /dev/null
++++ b/webui/src/components/settings/capabilities/FileActionsSettings.tsx
+@@ -0,0 +1,163 @@
++import { useEditCompletion, type EditCompletion } from "@/components/settings/shared/useEditCompletion";
++import { useId, type Dispatch, type SetStateAction } from "react";
++import { useTranslation } from "react-i18next";
++
++import {
++  RestartSettingsFooter,
++  SettingsGroup,
++  SettingsRow,
++  SettingsSectionTitle,
++} from "@/components/settings/shared/SettingsControls";
++import { ToggleButton } from "@/components/ui/toggle-button";
++import type { FileActionsSettingsUpdate, SettingsPayload } from "@/lib/types";
++import { MAX_EDIT_BYTES, formatFileSize } from "@/lib/workspace-files";
++
++export const DEFAULT_FILE_ACTIONS_FORM: FileActionsSettingsUpdate = {
++  createFolders: false,
++  renameMove: false,
++  editText: false,
++  overwriteUploads: false,
++  delete: false,
++};
++
++export function fileActionsFormFromPayload(payload: SettingsPayload): FileActionsSettingsUpdate {
++  const actions = payload.file_actions;
++  return {
++    createFolders: actions?.createFolders === true,
++    renameMove: actions?.renameMove === true,
++    editText: actions?.editText === true,
++    overwriteUploads: actions?.overwriteUploads === true,
++    delete: actions?.delete === true,
++  };
++}
++
++/** One switch with its visible description and, where it applies, a warning. */
++function FileActionRow({
++  targetId,
++  title,
++  help,
++  warning,
++  checked,
++  onChange,
++}: {
++  targetId: string;
++  title: string;
++  help: string;
++  warning?: string;
++  checked: boolean;
++  onChange: (checked: boolean) => void;
++}) {
++  const { t } = useTranslation();
++  const helpId = useId();
++  const warningId = useId();
++  return (
++    <SettingsRow
++      targetId={targetId}
++      title={
++        <div className="min-w-0">
++          <span className="block">{title}</span>
++          <span id={helpId} className="mt-1 block text-[12.5px] font-normal leading-5 text-muted-foreground">
++            {help}
++          </span>
++          {warning ? (
++            <span id={warningId} className="mt-1 block text-[12.5px] font-normal leading-5 text-amber-700 dark:text-amber-300">
++              {warning}
++            </span>
++          ) : null}
++        </div>
++      }
++    >
++      <ToggleButton
++        checked={checked}
++        onChange={onChange}
++        ariaLabel={title}
++        aria-describedby={warning ? `${helpId} ${warningId}` : helpId}
++        label={checked ? t("settings.values.on") : t("settings.values.off")}
++      />
++    </SettingsRow>
++  );
++}
++
++export function FileActionsSettings({
++  editCompletion,
++  error,
++  form,
++  dirty,
++  saving,
++  onChangeForm,
++  onSave,
++}: {
++  editCompletion?: EditCompletion;
++  error?: string;
++  form: FileActionsSettingsUpdate;
++  dirty: boolean;
++  saving: boolean;
++  onChangeForm: Dispatch<SetStateAction<FileActionsSettingsUpdate>>;
++  onSave: () => void;
++}) {
++  const { t } = useTranslation();
++  const localEdits = useEditCompletion(form, dirty, onSave, !editCompletion);
++  const edits = editCompletion ?? localEdits;
++  const change = (name: keyof FileActionsSettingsUpdate) => (checked: boolean) =>
++    onChangeForm((prev) => ({ ...prev, [name]: checked }));
++  return (
++    <section
++      onChangeCapture={edits.onChangeCapture}
++      onFocusCapture={edits.onFocusCapture}
++      onBlurCapture={edits.onBlurCapture}
++    >
++      <SettingsSectionTitle>{t("settings.fileActions.title")}</SettingsSectionTitle>
++      <p className="mb-3 mt-1 text-[13px] leading-5 text-muted-foreground">
++        {t("settings.fileActions.description")}
++      </p>
++      <SettingsGroup>
++        <FileActionRow
++          targetId="capabilities:files-create-folders"
++          title={t("settings.fileActions.createFolders")}
++          help={t("settings.fileActions.createFoldersHelp")}
++          checked={form.createFolders}
++          onChange={change("createFolders")}
++        />
++        <FileActionRow
++          targetId="capabilities:files-rename-move"
++          title={t("settings.fileActions.renameMove")}
++          help={t("settings.fileActions.renameMoveHelp")}
++          checked={form.renameMove}
++          onChange={change("renameMove")}
++        />
++        <FileActionRow
++          targetId="capabilities:files-edit-text"
++          title={t("settings.fileActions.editText")}
++          help={t("settings.fileActions.editTextHelp", { limit: formatFileSize(MAX_EDIT_BYTES) })}
++          checked={form.editText}
++          onChange={change("editText")}
++        />
++        <FileActionRow
++          targetId="capabilities:files-overwrite-uploads"
++          title={t("settings.fileActions.overwriteUploads")}
++          help={t("settings.fileActions.overwriteUploadsHelp")}
++          warning={t("settings.fileActions.overwriteUploadsWarning")}
++          checked={form.overwriteUploads}
++          onChange={change("overwriteUploads")}
++        />
++        <FileActionRow
++          targetId="capabilities:files-delete"
++          title={t("settings.fileActions.delete")}
++          help={t("settings.fileActions.deleteHelp")}
++          warning={t("settings.fileActions.deleteWarning")}
++          checked={form.delete}
++          onChange={change("delete")}
++        />
++        <RestartSettingsFooter
++          autoSave
++          error={Boolean(error)}
++          message={error}
++          dirty={dirty}
++          saving={saving}
++          pendingRestart={false}
++          onSave={onSave}
++        />
++      </SettingsGroup>
++    </section>
++  );
++}
+diff --git a/webui/src/components/settings/capabilities/useCapabilitySettingsActions.ts b/webui/src/components/settings/capabilities/useCapabilitySettingsActions.ts
+index 2641cf035..d853796b4 100644
+--- a/webui/src/components/settings/capabilities/useCapabilitySettingsActions.ts
++++ b/webui/src/components/settings/capabilities/useCapabilitySettingsActions.ts
+@@ -9,6 +9,7 @@ import {
+ import type { CapabilitySettingsState } from "@/components/settings/capabilities/useCapabilitySettingsState";
+ import type { ApplySettingsPayload } from "@/components/settings/contracts";
+ import {
++  updateFileActionsSettings,
+   updateImageGenerationSettings,
+   updateNetworkSafetySettings,
+   updateTranscriptionSettings,
+@@ -16,6 +17,7 @@ import {
+ } from "@/lib/api";
+ import type { NanobotClient } from "@/lib/nanobot-client";
+ import type { ImageGenerationSettingsUpdate, SettingsPayload, WebSearchSettingsUpdate } from "@/lib/types";
++import { fileActionsFormFromPayload } from "@/components/settings/capabilities/FileActionsSettings";
+ import { imageGenerationFormFromPayload } from "@/components/settings/capabilities/ImageGenerationSettings";
+ import { transcriptionFormFromPayload } from "@/components/settings/capabilities/TranscriptionSettings";
+ import { networkSafetyFormFromPayload } from "@/components/settings/capabilities/SecuritySettings";
+@@ -38,8 +40,10 @@ export function useCapabilitySettingsActions({
+   installCapabilities,
+ }: CapabilitySettingsActionsOptions) {
+   const {
++    fileActionsForm,
+     imageGenerationForm,
+     networkSafetyForm,
++    setFileActionsSaving,
+     setImageGenerationSaving,
+     setNetworkSafetySaving,
+     setTranscriptionSaving,
+@@ -53,7 +57,7 @@ export function useCapabilitySettingsActions({
+   } = state;
+   const latestWebSearchForm = useRef(webSearchForm);
+   latestWebSearchForm.current = webSearchForm;
+-  const setError = (section: "image" | "voice" | "web" | "safety", message?: string) =>
++  const setError = (section: "image" | "voice" | "web" | "safety" | "files", message?: string) =>
+     state.setCapabilityErrors((prev) => ({ ...prev, [section]: message }));
+ 
+   const persistImageSettings = async (values: ImageGenerationSettingsUpdate) => {
+@@ -106,6 +110,24 @@ export function useCapabilitySettingsActions({
+     }
+   };
+ 
++  const saveFileActionsSettings = async () => {
++    if (!settings) return false;
++    setError("files");
++    setFileActionsSaving(true);
++    try {
++      const payload = await updateFileActionsSettings(client, fileActionsForm);
++      applyPayload(payload, { preserveAgentForm: true, preserveCapabilityForms: true });
++      state.setFileActionsForm((current) => current === fileActionsForm ? fileActionsFormFromPayload(payload) : current);
++      setError("files");
++      return true;
++    } catch (err) {
++      setError("files", (err as Error).message);
++      return false;
++    } finally {
++      setFileActionsSaving(false);
++    }
++  };
++
+   const saveNetworkSafetySettings = async () => {
+     if (!settings) return false;
+     setError("safety");
+@@ -193,6 +215,7 @@ export function useCapabilitySettingsActions({
+ 
+   return {
+     handleWebSearchProviderChange,
++    saveFileActionsSettings,
+     resetWebSearchDraft,
+     saveImageGenerationSettings,
+     saveImageRequestSettings,
+diff --git a/webui/src/components/settings/capabilities/useCapabilitySettingsState.ts b/webui/src/components/settings/capabilities/useCapabilitySettingsState.ts
+index 9e96e9a7a..23abd9621 100644
+--- a/webui/src/components/settings/capabilities/useCapabilitySettingsState.ts
++++ b/webui/src/components/settings/capabilities/useCapabilitySettingsState.ts
+@@ -4,6 +4,10 @@ import {
+   DEFAULT_IMAGE_GENERATION_FORM,
+   imageGenerationFormFromPayload,
+ } from "@/components/settings/capabilities/ImageGenerationSettings";
++import {
++  DEFAULT_FILE_ACTIONS_FORM,
++  fileActionsFormFromPayload,
++} from "@/components/settings/capabilities/FileActionsSettings";
+ import {
+   DEFAULT_NETWORK_SAFETY_FORM,
+   networkSafetyFormFromPayload,
+@@ -17,6 +21,7 @@ import {
+   webSearchFormFromPayload,
+ } from "@/components/settings/capabilities/WebSettings";
+ import type {
++  FileActionsSettingsUpdate,
+   ImageGenerationSettingsUpdate,
+   NetworkSafetySettingsUpdate,
+   SettingsPayload,
+@@ -25,11 +30,12 @@ import type {
+ } from "@/lib/types";
+ 
+ export function useCapabilitySettingsState(initialSettings: SettingsPayload | null) {
+-  const [capabilityErrors, setCapabilityErrors] = useState<Partial<Record<"image" | "voice" | "web" | "safety", string>>>({});
++  const [capabilityErrors, setCapabilityErrors] = useState<Partial<Record<"image" | "voice" | "web" | "safety" | "files", string>>>({});
+   const [webSearchSaving, setWebSearchSaving] = useState(false);
+   const [imageGenerationSaving, setImageGenerationSaving] = useState(false);
+   const [transcriptionSaving, setTranscriptionSaving] = useState(false);
+   const [networkSafetySaving, setNetworkSafetySaving] = useState(false);
++  const [fileActionsSaving, setFileActionsSaving] = useState(false);
+   const [webSearchForm, setWebSearchForm] = useState<WebSearchSettingsUpdate>(() =>
+     initialSettings ? webSearchFormFromPayload(initialSettings) : DEFAULT_WEB_SEARCH_FORM,
+   );
+@@ -44,12 +50,19 @@ export function useCapabilitySettingsState(initialSettings: SettingsPayload | nu
+   const [networkSafetyForm, setNetworkSafetyForm] = useState<NetworkSafetySettingsUpdate>(() =>
+     initialSettings ? networkSafetyFormFromPayload(initialSettings) : DEFAULT_NETWORK_SAFETY_FORM,
+   );
++  const [fileActionsForm, setFileActionsForm] = useState<FileActionsSettingsUpdate>(() =>
++    initialSettings ? fileActionsFormFromPayload(initialSettings) : DEFAULT_FILE_ACTIONS_FORM,
++  );
+   const [webSearchKeyVisible, setWebSearchKeyVisible] = useState(false);
+   const [webSearchKeyEditing, setWebSearchKeyEditing] = useState(false);
+ 
+   return {
+     capabilityErrors,
+     setCapabilityErrors,
++    fileActionsForm,
++    fileActionsSaving,
++    setFileActionsForm,
++    setFileActionsSaving,
+     imageGenerationForm,
+     imageGenerationSaving,
+     networkSafetyForm,
+diff --git a/webui/src/components/settings/useSettingsController.ts b/webui/src/components/settings/useSettingsController.ts
+index 4085ac093..97033cb7f 100644
+--- a/webui/src/components/settings/useSettingsController.ts
++++ b/webui/src/components/settings/useSettingsController.ts
+@@ -1,6 +1,7 @@
+ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+ import { useTranslation } from "react-i18next";
+ 
++import { fileActionsFormFromPayload } from "@/components/settings/capabilities/FileActionsSettings";
+ import { imageGenerationFormFromPayload } from "@/components/settings/capabilities/ImageGenerationSettings";
+ import { networkSafetyFormFromPayload } from "@/components/settings/capabilities/SecuritySettings";
+ import { transcriptionFormFromPayload } from "@/components/settings/capabilities/TranscriptionSettings";
+@@ -100,12 +101,12 @@ export function useSettingsController({
+   } = modelState;
+   const capabilityState = useCapabilitySettingsState(initialSettings);
+   const {
+-    imageGenerationForm, networkSafetyForm,
+-    setImageGenerationForm, setNetworkSafetyForm, setTranscriptionForm, setWebSearchForm,
++    fileActionsForm, imageGenerationForm, networkSafetyForm,
++    setFileActionsForm, setImageGenerationForm, setNetworkSafetyForm, setTranscriptionForm, setWebSearchForm,
+     transcriptionForm, webSearchForm,
+   } = capabilityState;
+-  const draftsRef = useRef({ form, imageGenerationForm, networkSafetyForm, transcriptionForm, webSearchForm });
+-  draftsRef.current = { form, imageGenerationForm, networkSafetyForm, transcriptionForm, webSearchForm };
++  const draftsRef = useRef({ form, fileActionsForm, imageGenerationForm, networkSafetyForm, transcriptionForm, webSearchForm });
++  draftsRef.current = { form, fileActionsForm, imageGenerationForm, networkSafetyForm, transcriptionForm, webSearchForm };
+   const systemState = useSystemSettingsState(getToolsCatalog(client, token));
+   const featureCatalog = systemState.nanobotFeatures?.features ?? [];
+ 
+@@ -143,6 +144,7 @@ export function useSettingsController({
+         setImageGenerationForm(imageGenerationFormFromPayload(payload));
+         setTranscriptionForm(transcriptionFormFromPayload(payload));
+         setNetworkSafetyForm(networkSafetyFormFromPayload(payload));
++        setFileActionsForm(fileActionsFormFromPayload(payload));
+       }
+       onSettingsChange?.(payload);
+     },
+@@ -215,7 +217,8 @@ export function useSettingsController({
+     const current = draftsRef.current;
+     applyPayload(payload, {
+       preserveAgentForm: current.form !== requestDrafts.form,
+-      preserveCapabilityForms: current.imageGenerationForm !== requestDrafts.imageGenerationForm ||
++      preserveCapabilityForms: current.fileActionsForm !== requestDrafts.fileActionsForm ||
++        current.imageGenerationForm !== requestDrafts.imageGenerationForm ||
+         current.networkSafetyForm !== requestDrafts.networkSafetyForm ||
+         current.transcriptionForm !== requestDrafts.transcriptionForm || current.webSearchForm !== requestDrafts.webSearchForm,
+     });
+@@ -300,6 +303,7 @@ export function useSettingsController({
+   const imageGenerationDirty = useCapabilityDirty(settings, imageGenerationForm, imageGenerationFormFromPayload);
+   const transcriptionDirty = useCapabilityDirty(settings, transcriptionForm, transcriptionFormFromPayload);
+   const networkSafetyDirty = useCapabilityDirty(settings, networkSafetyForm, networkSafetyFormFromPayload);
++  const fileActionsDirty = useCapabilityDirty(settings, fileActionsForm, fileActionsFormFromPayload);
+ 
+   const configuredModelProviderOptions = useMemo(
+     () =>
+@@ -367,6 +371,7 @@ export function useSettingsController({
+   const modelEdits = useEditCompletion(form, modelDirty, modelActions.saveModelSettings,
+     !modelState.modelPresetCreating && !!form.model.trim(), modelActions.modelEditIdentity);
+   const safetyEdits = useEditCompletion(networkSafetyForm, networkSafetyDirty, capabilityActions.saveNetworkSafetySettings);
++  const fileActionsEdits = useEditCompletion(fileActionsForm, fileActionsDirty, capabilityActions.saveFileActionsSettings);
+   const imageEdits = useEditCompletion(imageGenerationForm, imageGenerationDirty, capabilityActions.saveImageGenerationSettings,
+     !imageGenerationForm.enabled || Boolean(settings?.image_generation.providers.find(
+       (provider) => provider.name === imageGenerationForm.provider,
+@@ -384,6 +389,7 @@ export function useSettingsController({
+     capabilityActions,
+     modelEdits,
+     safetyEdits,
++    fileActionsEdits,
+     imageEdits,
+     transcriptionEdits,
+     webEdits,
+@@ -394,6 +400,7 @@ export function useSettingsController({
+     closeProviderOAuthFlow,
+     error,
+     featureCatalog,
++    fileActionsDirty,
+     hostEngineApplying,
+     imageGenerationDirty,
+     loading,
+diff --git a/webui/src/i18n/locales/en/common.json b/webui/src/i18n/locales/en/common.json
+index b92caf17f..af89d7758 100644
+--- a/webui/src/i18n/locales/en/common.json
++++ b/webui/src/i18n/locales/en/common.json
+@@ -24,7 +24,35 @@
+     "searching": "Searching…",
+     "searchFailed": "Could not search this folder",
+     "searchTruncated": "Only the first results are shown",
+-    "viewerDescription": "Preview of the selected file."
++    "viewerDescription": "Preview of the selected file.",
++    "actions": "Actions",
++    "newFolder": "New folder",
++    "folderName": "Folder name",
++    "create": "Create",
++    "created": "Created {{name}}",
++    "renameMove": "Rename or move",
++    "moveHelp": "Enter the new path, relative to the workspace root.",
++    "targetPath": "New path",
++    "moved": "Moved to {{name}}",
++    "edit": "Edit",
++    "editorDescription": "Edit the text of this file.",
++    "save": "Save",
++    "saving": "Saving…",
++    "discard": "Discard",
++    "saved": "Saved {{name}}",
++    "changed": "This file changed since you opened it. Close the editor and open it again.",
++    "notEditable": "Only text files up to {{limit}} can be edited",
++    "delete": "Delete",
++    "deleteTitle": "Delete {{name}}?",
++    "deleteDescription": "The item moves to the .trash folder in the workspace. Nothing is removed permanently.",
++    "deleted": "Moved {{name}} to the trash",
++    "replaceTitle": "Replace {{name}}?",
++    "replaceDescription": "The existing file is overwritten with the new upload. This cannot be undone.",
++    "replace": "Replace",
++    "replaced": "Replaced {{name}}",
++    "actionDisabled": "This action is turned off in Settings",
++    "actionExists": "An item with this name already exists",
++    "actionFailed": "The action failed"
+   },
+   "updates": {
+     "guide": {
+@@ -1789,6 +1817,22 @@
+       "configureProvider": "Configure provider",
+       "languageAuto": "Auto",
+       "invalidLanguage": "Use 2 or 3 letters, e.g. en"
++    },
++    "fileActions": {
++      "title": "Files panel actions",
++      "description": "Optional actions in the Files panel. Every action is off by default, and the gateway refuses a turned-off action.",
++      "createFolders": "New folders",
++      "createFoldersHelp": "Let the Files panel create a folder in the open folder.",
++      "renameMove": "Rename and move",
++      "renameMoveHelp": "Let the Files panel rename a file or folder and move it to another folder.",
++      "editText": "Edit text files",
++      "editTextHelp": "Let the Files panel open a text file up to {{limit}} and save changes.",
++      "overwriteUploads": "Overwrite uploads",
++      "overwriteUploadsHelp": "Let an upload replace a file that already exists, after a confirmation.",
++      "overwriteUploadsWarning": "Warning: a replaced file cannot be restored from the Files panel.",
++      "delete": "Delete",
++      "deleteHelp": "Let the Files panel delete a file or folder after a confirmation.",
++      "deleteWarning": "Warning: deleted items move to the .trash folder in the workspace and stay there until you empty it yourself."
+     }
+   },
+   "chat": {
+diff --git a/webui/src/i18n/locales/es/common.json b/webui/src/i18n/locales/es/common.json
+index 1f8247cca..ec88b7f94 100644
+--- a/webui/src/i18n/locales/es/common.json
++++ b/webui/src/i18n/locales/es/common.json
+@@ -24,7 +24,35 @@
+     "searching": "Buscando…",
+     "searchFailed": "No se pudo buscar en esta carpeta",
+     "searchTruncated": "Solo se muestran los primeros resultados",
+-    "viewerDescription": "Vista previa del archivo seleccionado."
++    "viewerDescription": "Vista previa del archivo seleccionado.",
++    "actions": "Acciones",
++    "newFolder": "Nueva carpeta",
++    "folderName": "Nombre de la carpeta",
++    "create": "Crear",
++    "created": "Se creó {{name}}",
++    "renameMove": "Cambiar el nombre o mover",
++    "moveHelp": "Escribe la nueva ruta, relativa a la raíz del espacio de trabajo.",
++    "targetPath": "Nueva ruta",
++    "moved": "Se movió a {{name}}",
++    "edit": "Editar",
++    "editorDescription": "Edita el texto de este archivo.",
++    "save": "Guardar",
++    "saving": "Guardando…",
++    "discard": "Descartar",
++    "saved": "Se guardó {{name}}",
++    "changed": "Este archivo cambió desde que lo abriste. Cierra el editor y ábrelo de nuevo.",
++    "notEditable": "Solo se pueden editar archivos de texto de hasta {{limit}}",
++    "delete": "Eliminar",
++    "deleteTitle": "¿Eliminar {{name}}?",
++    "deleteDescription": "El elemento se mueve a la carpeta .trash del espacio de trabajo. No se elimina nada de forma permanente.",
++    "deleted": "Se movió {{name}} a la papelera",
++    "replaceTitle": "¿Reemplazar {{name}}?",
++    "replaceDescription": "El archivo existente se sobrescribe con la nueva subida. Esto no se puede deshacer.",
++    "replace": "Reemplazar",
++    "replaced": "Se reemplazó {{name}}",
++    "actionDisabled": "Esta acción está desactivada en los ajustes",
++    "actionExists": "Ya existe un elemento con este nombre",
++    "actionFailed": "La acción falló"
+   },
+   "updates": {
+     "guide": {
+@@ -1789,6 +1817,22 @@
+       "configureProvider": "Configurar proveedor",
+       "languageAuto": "Automático",
+       "invalidLanguage": "Usa 2 o 3 letras, como es"
++    },
++    "fileActions": {
++      "title": "Acciones del panel de archivos",
++      "description": "Acciones opcionales del panel de archivos. Todas están desactivadas por defecto y el gateway rechaza una acción desactivada.",
++      "createFolders": "Carpetas nuevas",
++      "createFoldersHelp": "Permite que el panel de archivos cree una carpeta en la carpeta abierta.",
++      "renameMove": "Cambiar el nombre y mover",
++      "renameMoveHelp": "Permite que el panel de archivos cambie el nombre de un archivo o carpeta y lo mueva a otra carpeta.",
++      "editText": "Editar archivos de texto",
++      "editTextHelp": "Permite que el panel de archivos abra un archivo de texto de hasta {{limit}} y guarde los cambios.",
++      "overwriteUploads": "Sobrescribir subidas",
++      "overwriteUploadsHelp": "Permite que una subida reemplace un archivo existente, tras una confirmación.",
++      "overwriteUploadsWarning": "Advertencia: un archivo reemplazado no se puede restaurar desde el panel de archivos.",
++      "delete": "Eliminar",
++      "deleteHelp": "Permite que el panel de archivos elimine un archivo o carpeta tras una confirmación.",
++      "deleteWarning": "Advertencia: los elementos eliminados se mueven a la carpeta .trash del espacio de trabajo y permanecen allí hasta que la vacíes tú mismo."
+     }
+   },
+   "chat": {
+diff --git a/webui/src/i18n/locales/fr/common.json b/webui/src/i18n/locales/fr/common.json
+index 4eabe7d71..901e30f05 100644
+--- a/webui/src/i18n/locales/fr/common.json
++++ b/webui/src/i18n/locales/fr/common.json
+@@ -24,7 +24,35 @@
+     "searching": "Recherche…",
+     "searchFailed": "Impossible de rechercher dans ce dossier",
+     "searchTruncated": "Seuls les premiers résultats sont affichés",
+-    "viewerDescription": "Aperçu du fichier sélectionné."
++    "viewerDescription": "Aperçu du fichier sélectionné.",
++    "actions": "Actions",
++    "newFolder": "Nouveau dossier",
++    "folderName": "Nom du dossier",
++    "create": "Créer",
++    "created": "{{name}} créé",
++    "renameMove": "Renommer ou déplacer",
++    "moveHelp": "Saisissez le nouveau chemin, relatif à la racine de l'espace de travail.",
++    "targetPath": "Nouveau chemin",
++    "moved": "Déplacé vers {{name}}",
++    "edit": "Modifier",
++    "editorDescription": "Modifiez le texte de ce fichier.",
++    "save": "Enregistrer",
++    "saving": "Enregistrement…",
++    "discard": "Ignorer",
++    "saved": "{{name}} enregistré",
++    "changed": "Ce fichier a changé depuis son ouverture. Fermez l'éditeur et rouvrez le fichier.",
++    "notEditable": "Seuls les fichiers texte de {{limit}} maximum peuvent être modifiés",
++    "delete": "Supprimer",
++    "deleteTitle": "Supprimer {{name}} ?",
++    "deleteDescription": "L'élément est déplacé dans le dossier .trash de l'espace de travail. Rien n'est supprimé définitivement.",
++    "deleted": "{{name}} déplacé dans la corbeille",
++    "replaceTitle": "Remplacer {{name}} ?",
++    "replaceDescription": "Le fichier existant est écrasé par le nouveau téléversement. Cette action est irréversible.",
++    "replace": "Remplacer",
++    "replaced": "{{name}} remplacé",
++    "actionDisabled": "Cette action est désactivée dans les paramètres",
++    "actionExists": "Un élément portant ce nom existe déjà",
++    "actionFailed": "L'action a échoué"
+   },
+   "updates": {
+     "guide": {
+@@ -1789,6 +1817,22 @@
+       "configureProvider": "Configurer le fournisseur",
+       "languageAuto": "Automatique",
+       "invalidLanguage": "2 ou 3 lettres, p. ex. fr"
++    },
++    "fileActions": {
++      "title": "Actions du panneau Fichiers",
++      "description": "Actions facultatives du panneau Fichiers. Chacune est désactivée par défaut et la passerelle refuse une action désactivée.",
++      "createFolders": "Nouveaux dossiers",
++      "createFoldersHelp": "Autorise le panneau Fichiers à créer un dossier dans le dossier ouvert.",
++      "renameMove": "Renommer et déplacer",
++      "renameMoveHelp": "Autorise le panneau Fichiers à renommer un fichier ou un dossier et à le déplacer dans un autre dossier.",
++      "editText": "Modifier les fichiers texte",
++      "editTextHelp": "Autorise le panneau Fichiers à ouvrir un fichier texte de {{limit}} maximum et à enregistrer les modifications.",
++      "overwriteUploads": "Écraser les téléversements",
++      "overwriteUploadsHelp": "Autorise un téléversement à remplacer un fichier existant, après confirmation.",
++      "overwriteUploadsWarning": "Attention : un fichier remplacé ne peut pas être restauré depuis le panneau Fichiers.",
++      "delete": "Supprimer",
++      "deleteHelp": "Autorise le panneau Fichiers à supprimer un fichier ou un dossier après confirmation.",
++      "deleteWarning": "Attention : les éléments supprimés sont déplacés dans le dossier .trash de l'espace de travail et y restent jusqu'à ce que vous le vidiez vous-même."
+     }
+   },
+   "chat": {
+diff --git a/webui/src/i18n/locales/he/common.json b/webui/src/i18n/locales/he/common.json
+index 989b0078e..550ee19ac 100644
+--- a/webui/src/i18n/locales/he/common.json
++++ b/webui/src/i18n/locales/he/common.json
+@@ -24,7 +24,35 @@
+     "searching": "מחפש…",
+     "searchFailed": "לא ניתן לחפש בתיקייה זו",
+     "searchTruncated": "מוצגות רק התוצאות הראשונות",
+-    "viewerDescription": "תצוגה מקדימה של הקובץ שנבחר."
++    "viewerDescription": "תצוגה מקדימה של הקובץ שנבחר.",
++    "actions": "פעולות",
++    "newFolder": "תיקייה חדשה",
++    "folderName": "שם התיקייה",
++    "create": "יצירה",
++    "created": "נוצרה תיקייה {{name}}",
++    "renameMove": "שינוי שם או העברה",
++    "moveHelp": "הזן את הנתיב החדש, ביחס לשורת סביבת העבודה.",
++    "targetPath": "נתיב חדש",
++    "moved": "הועבר אל {{name}}",
++    "edit": "עריכה",
++    "editorDescription": "ערוך את הטקסט של הקובץ הזה.",
++    "save": "שמירה",
++    "saving": "שומר…",
++    "discard": "ביטול השינויים",
++    "saved": "{{name}} נשמר",
++    "changed": "הקובץ השתנה מאז שנפתח. סגור את העורך ופתח אותו שוב.",
++    "notEditable": "אפשר לערוך רק קובצי טקסט עד {{limit}}",
++    "delete": "מחיקה",
++    "deleteTitle": "למחוק את {{name}}?",
++    "deleteDescription": "הפריט מועבר לתיקייה .trash בסביבת העבודה. שום דבר לא נמחק לצמיתות.",
++    "deleted": "{{name}} הועבר לסל המיחזור",
++    "replaceTitle": "להחליף את {{name}}?",
++    "replaceDescription": "הקובץ הקיים יוחלף בהעלאה החדשה. אי אפשר לבטל את הפעולה.",
++    "replace": "החלפה",
++    "replaced": "{{name}} הוחלף",
++    "actionDisabled": "הפעולה הזו כבויה בהגדרות",
++    "actionExists": "כבר קיים פריט בשם הזה",
++    "actionFailed": "הפעולה נכשלה"
+   },
+   "updates": {
+     "guide": {
+@@ -1789,6 +1817,22 @@
+       "configureProvider": "הגדרת ספק",
+       "languageAuto": "אוטומטי",
+       "invalidLanguage": "2–3 אותיות לטיניות, למשל he"
++    },
++    "fileActions": {
++      "title": "פעולות בחלונית הקבצים",
++      "description": "פעולות אופציונליות בחלונית הקבצים. כולן כבויות כברירת מחדל, והשער דוחה פעולה כבויה.",
++      "createFolders": "תיקיות חדשות",
++      "createFoldersHelp": "מאפשר לחלונית הקבצים ליצור תיקייה בתיקייה הפתוחה.",
++      "renameMove": "שינוי שם והעברה",
++      "renameMoveHelp": "מאפשר לחלונית הקבצים לשנות שם של קובץ או תיקייה ולהעביר אותם לתיקייה אחרת.",
++      "editText": "עריכת קובצי טקסט",
++      "editTextHelp": "מאפשר לחלונית הקבצים לפתוח קובץ טקסט עד {{limit}} ולשמור שינויים.",
++      "overwriteUploads": "החלפת קבצים בהעלאה",
++      "overwriteUploadsHelp": "מאפשר להעלאה להחליף קובץ קיים, אחרי אישור.",
++      "overwriteUploadsWarning": "אזהרה: אי אפשר לשחזר קובץ שהוחלף מחלונית הקבצים.",
++      "delete": "מחיקה",
++      "deleteHelp": "מאפשר לחלונית הקבצים למחוק קובץ או תיקייה אחרי אישור.",
++      "deleteWarning": "אזהרה: פריטים שנמחקו מועברים לתיקייה .trash בסביבת העבודה ונשארים שם עד שתרוקן אותה בעצמך."
+     }
+   },
+   "chat": {
+diff --git a/webui/src/i18n/locales/id/common.json b/webui/src/i18n/locales/id/common.json
+index a9eba083c..d30b895ef 100644
+--- a/webui/src/i18n/locales/id/common.json
++++ b/webui/src/i18n/locales/id/common.json
+@@ -24,7 +24,35 @@
+     "searching": "Mencari…",
+     "searchFailed": "Tidak dapat mencari di folder ini",
+     "searchTruncated": "Hanya hasil pertama yang ditampilkan",
+-    "viewerDescription": "Pratinjau file yang dipilih."
++    "viewerDescription": "Pratinjau file yang dipilih.",
++    "actions": "Tindakan",
++    "newFolder": "Folder baru",
++    "folderName": "Nama folder",
++    "create": "Buat",
++    "created": "{{name}} dibuat",
++    "renameMove": "Ganti nama atau pindahkan",
++    "moveHelp": "Masukkan path baru, relatif terhadap root workspace.",
++    "targetPath": "Path baru",
++    "moved": "Dipindahkan ke {{name}}",
++    "edit": "Edit",
++    "editorDescription": "Edit teks berkas ini.",
++    "save": "Simpan",
++    "saving": "Menyimpan…",
++    "discard": "Buang",
++    "saved": "{{name}} disimpan",
++    "changed": "Berkas ini berubah sejak dibuka. Tutup editor dan buka lagi.",
++    "notEditable": "Hanya berkas teks hingga {{limit}} yang dapat diedit",
++    "delete": "Hapus",
++    "deleteTitle": "Hapus {{name}}?",
++    "deleteDescription": "Item dipindahkan ke folder .trash di workspace. Tidak ada yang dihapus permanen.",
++    "deleted": "{{name}} dipindahkan ke tempat sampah",
++    "replaceTitle": "Ganti {{name}}?",
++    "replaceDescription": "Berkas yang ada ditimpa oleh unggahan baru. Ini tidak dapat dibatalkan.",
++    "replace": "Ganti",
++    "replaced": "{{name}} diganti",
++    "actionDisabled": "Tindakan ini dinonaktifkan di Pengaturan",
++    "actionExists": "Item dengan nama ini sudah ada",
++    "actionFailed": "Tindakan gagal"
+   },
+   "updates": {
+     "guide": {
+@@ -1789,6 +1817,22 @@
+       "configureProvider": "Konfigurasi penyedia",
+       "languageAuto": "Otomatis",
+       "invalidLanguage": "Gunakan 2–3 huruf, misalnya id"
++    },
++    "fileActions": {
++      "title": "Tindakan panel Berkas",
++      "description": "Tindakan opsional di panel Berkas. Semuanya nonaktif secara bawaan, dan gateway menolak tindakan yang nonaktif.",
++      "createFolders": "Folder baru",
++      "createFoldersHelp": "Izinkan panel Berkas membuat folder di folder yang terbuka.",
++      "renameMove": "Ganti nama dan pindahkan",
++      "renameMoveHelp": "Izinkan panel Berkas mengganti nama berkas atau folder dan memindahkannya ke folder lain.",
++      "editText": "Edit berkas teks",
++      "editTextHelp": "Izinkan panel Berkas membuka berkas teks hingga {{limit}} dan menyimpan perubahan.",
++      "overwriteUploads": "Timpa unggahan",
++      "overwriteUploadsHelp": "Izinkan unggahan mengganti berkas yang sudah ada, setelah konfirmasi.",
++      "overwriteUploadsWarning": "Peringatan: berkas yang diganti tidak dapat dipulihkan dari panel Berkas.",
++      "delete": "Hapus",
++      "deleteHelp": "Izinkan panel Berkas menghapus berkas atau folder setelah konfirmasi.",
++      "deleteWarning": "Peringatan: item yang dihapus dipindahkan ke folder .trash di workspace dan tetap di sana sampai Anda mengosongkannya sendiri."
+     }
+   },
+   "chat": {
+diff --git a/webui/src/i18n/locales/ja/common.json b/webui/src/i18n/locales/ja/common.json
+index 40b5882ed..bebc957f6 100644
+--- a/webui/src/i18n/locales/ja/common.json
++++ b/webui/src/i18n/locales/ja/common.json
+@@ -24,7 +24,35 @@
+     "searching": "検索中…",
+     "searchFailed": "このフォルダーを検索できませんでした",
+     "searchTruncated": "最初の結果のみを表示しています",
+-    "viewerDescription": "選択したファイルのプレビューです。"
++    "viewerDescription": "選択したファイルのプレビューです。",
++    "actions": "操作",
++    "newFolder": "新しいフォルダー",
++    "folderName": "フォルダー名",
++    "create": "作成",
++    "created": "{{name}} を作成しました",
++    "renameMove": "名前の変更または移動",
++    "moveHelp": "ワークスペースのルートからの相対パスで新しいパスを入力してください。",
++    "targetPath": "新しいパス",
++    "moved": "{{name}} に移動しました",
++    "edit": "編集",
++    "editorDescription": "このファイルのテキストを編集します。",
++    "save": "保存",
++    "saving": "保存中…",
++    "discard": "破棄",
++    "saved": "{{name}} を保存しました",
++    "changed": "開いた後にこのファイルが変更されました。エディターを閉じて開き直してください。",
++    "notEditable": "編集できるのは {{limit}} 以下のテキストファイルのみです",
++    "delete": "削除",
++    "deleteTitle": "{{name}} を削除しますか？",
++    "deleteDescription": "項目はワークスペースの .trash フォルダーに移動されます。完全に削除されるものはありません。",
++    "deleted": "{{name}} をゴミ箱に移動しました",
++    "replaceTitle": "{{name}} を置き換えますか？",
++    "replaceDescription": "既存のファイルが新しいアップロードで上書きされます。元に戻すことはできません。",
++    "replace": "置き換え",
++    "replaced": "{{name}} を置き換えました",
++    "actionDisabled": "この操作は設定で無効になっています",
++    "actionExists": "同じ名前の項目がすでに存在します",
++    "actionFailed": "操作に失敗しました"
+   },
+   "updates": {
+     "guide": {
+@@ -1789,6 +1817,22 @@
+       "configureProvider": "プロバイダーを設定",
+       "languageAuto": "自動",
+       "invalidLanguage": "英字2～3文字（例：ja）"
++    },
++    "fileActions": {
++      "title": "ファイルパネルの操作",
++      "description": "ファイルパネルの任意の操作です。すべて既定では無効で、無効な操作はゲートウェイが拒否します。",
++      "createFolders": "新しいフォルダー",
++      "createFoldersHelp": "ファイルパネルで開いているフォルダーに新しいフォルダーを作成できるようにします。",
++      "renameMove": "名前の変更と移動",
++      "renameMoveHelp": "ファイルパネルでファイルやフォルダーの名前を変更し、別のフォルダーへ移動できるようにします。",
++      "editText": "テキストファイルの編集",
++      "editTextHelp": "ファイルパネルで {{limit}} 以下のテキストファイルを開き、変更を保存できるようにします。",
++      "overwriteUploads": "アップロードの上書き",
++      "overwriteUploadsHelp": "確認後に、アップロードで既存のファイルを置き換えられるようにします。",
++      "overwriteUploadsWarning": "警告: 置き換えたファイルはファイルパネルから復元できません。",
++      "delete": "削除",
++      "deleteHelp": "確認後に、ファイルパネルでファイルやフォルダーを削除できるようにします。",
++      "deleteWarning": "警告: 削除した項目はワークスペースの .trash フォルダーに移動され、自分で空にするまでそこに残ります。"
+     }
+   },
+   "chat": {
+diff --git a/webui/src/i18n/locales/ko/common.json b/webui/src/i18n/locales/ko/common.json
+index 7b617483d..ddcec33b4 100644
+--- a/webui/src/i18n/locales/ko/common.json
++++ b/webui/src/i18n/locales/ko/common.json
+@@ -24,7 +24,35 @@
+     "searching": "검색 중…",
+     "searchFailed": "이 폴더를 검색할 수 없습니다",
+     "searchTruncated": "처음 결과만 표시됩니다",
+-    "viewerDescription": "선택한 파일의 미리보기입니다."
++    "viewerDescription": "선택한 파일의 미리보기입니다.",
++    "actions": "작업",
++    "newFolder": "새 폴더",
++    "folderName": "폴더 이름",
++    "create": "만들기",
++    "created": "{{name}}을(를) 만들었습니다",
++    "renameMove": "이름 변경 또는 이동",
++    "moveHelp": "작업 공간 루트를 기준으로 새 경로를 입력하세요.",
++    "targetPath": "새 경로",
++    "moved": "{{name}}(으)로 이동했습니다",
++    "edit": "편집",
++    "editorDescription": "이 파일의 텍스트를 편집합니다.",
++    "save": "저장",
++    "saving": "저장 중…",
++    "discard": "변경 사항 취소",
++    "saved": "{{name}}을(를) 저장했습니다",
++    "changed": "연 이후 이 파일이 변경되었습니다. 편집기를 닫고 다시 여세요.",
++    "notEditable": "{{limit}} 이하의 텍스트 파일만 편집할 수 있습니다",
++    "delete": "삭제",
++    "deleteTitle": "{{name}}을(를) 삭제할까요?",
++    "deleteDescription": "항목은 작업 공간의 .trash 폴더로 이동됩니다. 영구적으로 삭제되는 것은 없습니다.",
++    "deleted": "{{name}}을(를) 휴지통으로 옮겼습니다",
++    "replaceTitle": "{{name}}을(를) 바꿀까요?",
++    "replaceDescription": "기존 파일이 새 업로드로 덮어써집니다. 되돌릴 수 없습니다.",
++    "replace": "바꾸기",
++    "replaced": "{{name}}을(를) 바꿨습니다",
++    "actionDisabled": "이 작업은 설정에서 꺼져 있습니다",
++    "actionExists": "같은 이름의 항목이 이미 있습니다",
++    "actionFailed": "작업에 실패했습니다"
+   },
+   "updates": {
+     "guide": {
+@@ -1789,6 +1817,22 @@
+       "configureProvider": "제공업체 설정",
+       "languageAuto": "자동",
+       "invalidLanguage": "영문자 2~3자 (예: ko)"
++    },
++    "fileActions": {
++      "title": "파일 패널 작업",
++      "description": "파일 패널의 선택적 작업입니다. 모두 기본적으로 꺼져 있으며, 꺼진 작업은 게이트웨이가 거부합니다.",
++      "createFolders": "새 폴더",
++      "createFoldersHelp": "파일 패널이 열려 있는 폴더에 새 폴더를 만들 수 있게 합니다.",
++      "renameMove": "이름 변경 및 이동",
++      "renameMoveHelp": "파일 패널이 파일이나 폴더의 이름을 바꾸고 다른 폴더로 옮길 수 있게 합니다.",
++      "editText": "텍스트 파일 편집",
++      "editTextHelp": "파일 패널이 {{limit}} 이하의 텍스트 파일을 열고 변경 사항을 저장할 수 있게 합니다.",
++      "overwriteUploads": "업로드 덮어쓰기",
++      "overwriteUploadsHelp": "확인 후 업로드가 기존 파일을 바꿀 수 있게 합니다.",
++      "overwriteUploadsWarning": "경고: 바뀐 파일은 파일 패널에서 복구할 수 없습니다.",
++      "delete": "삭제",
++      "deleteHelp": "확인 후 파일 패널이 파일이나 폴더를 삭제할 수 있게 합니다.",
++      "deleteWarning": "경고: 삭제한 항목은 작업 공간의 .trash 폴더로 옮겨지고 직접 비울 때까지 그대로 남습니다."
+     }
+   },
+   "chat": {
+diff --git a/webui/src/i18n/locales/pt-BR/common.json b/webui/src/i18n/locales/pt-BR/common.json
+index ebbfe5123..daa7b45f2 100644
+--- a/webui/src/i18n/locales/pt-BR/common.json
++++ b/webui/src/i18n/locales/pt-BR/common.json
+@@ -24,7 +24,35 @@
+     "searching": "Pesquisando…",
+     "searchFailed": "Não foi possível pesquisar nesta pasta",
+     "searchTruncated": "Apenas os primeiros resultados são exibidos",
+-    "viewerDescription": "Pré-visualização do arquivo selecionado."
++    "viewerDescription": "Pré-visualização do arquivo selecionado.",
++    "actions": "Ações",
++    "newFolder": "Nova pasta",
++    "folderName": "Nome da pasta",
++    "create": "Criar",
++    "created": "{{name}} criada",
++    "renameMove": "Renomear ou mover",
++    "moveHelp": "Informe o novo caminho, relativo à raiz do workspace.",
++    "targetPath": "Novo caminho",
++    "moved": "Movido para {{name}}",
++    "edit": "Editar",
++    "editorDescription": "Edite o texto deste arquivo.",
++    "save": "Salvar",
++    "saving": "Salvando…",
++    "discard": "Descartar",
++    "saved": "{{name}} salvo",
++    "changed": "Este arquivo mudou desde que foi aberto. Feche o editor e abra-o novamente.",
++    "notEditable": "Somente arquivos de texto de até {{limit}} podem ser editados",
++    "delete": "Excluir",
++    "deleteTitle": "Excluir {{name}}?",
++    "deleteDescription": "O item é movido para a pasta .trash do workspace. Nada é removido permanentemente.",
++    "deleted": "{{name}} movido para a lixeira",
++    "replaceTitle": "Substituir {{name}}?",
++    "replaceDescription": "O arquivo existente é sobrescrito pelo novo envio. Isso não pode ser desfeito.",
++    "replace": "Substituir",
++    "replaced": "{{name}} substituído",
++    "actionDisabled": "Esta ação está desativada nas configurações",
++    "actionExists": "Já existe um item com este nome",
++    "actionFailed": "A ação falhou"
+   },
+   "updates": {
+     "guide": {
+@@ -1789,6 +1817,22 @@
+       "configureProvider": "Configurar provedor",
+       "languageAuto": "Automático",
+       "invalidLanguage": "Use 2 ou 3 letras, como pt"
++    },
++    "fileActions": {
++      "title": "Ações do painel de arquivos",
++      "description": "Ações opcionais do painel de arquivos. Todas vêm desativadas por padrão, e o gateway recusa uma ação desativada.",
++      "createFolders": "Novas pastas",
++      "createFoldersHelp": "Permite que o painel de arquivos crie uma pasta na pasta aberta.",
++      "renameMove": "Renomear e mover",
++      "renameMoveHelp": "Permite que o painel de arquivos renomeie um arquivo ou pasta e o mova para outra pasta.",
++      "editText": "Editar arquivos de texto",
++      "editTextHelp": "Permite que o painel de arquivos abra um arquivo de texto de até {{limit}} e salve as alterações.",
++      "overwriteUploads": "Sobrescrever envios",
++      "overwriteUploadsHelp": "Permite que um envio substitua um arquivo existente, após uma confirmação.",
++      "overwriteUploadsWarning": "Aviso: um arquivo substituído não pode ser restaurado pelo painel de arquivos.",
++      "delete": "Excluir",
++      "deleteHelp": "Permite que o painel de arquivos exclua um arquivo ou pasta após uma confirmação.",
++      "deleteWarning": "Aviso: itens excluídos vão para a pasta .trash do workspace e ficam lá até você esvaziá-la manualmente."
+     }
+   },
+   "chat": {
+diff --git a/webui/src/i18n/locales/ru/common.json b/webui/src/i18n/locales/ru/common.json
+index a47ed4afa..1221d1820 100644
+--- a/webui/src/i18n/locales/ru/common.json
++++ b/webui/src/i18n/locales/ru/common.json
+@@ -24,7 +24,35 @@
+     "searching": "Поиск…",
+     "searchFailed": "Не удалось выполнить поиск в этой папке",
+     "searchTruncated": "Показаны только первые результаты",
+-    "viewerDescription": "Предпросмотр выбранного файла."
++    "viewerDescription": "Предпросмотр выбранного файла.",
++    "actions": "Действия",
++    "newFolder": "Новая папка",
++    "folderName": "Имя папки",
++    "create": "Создать",
++    "created": "Создана папка {{name}}",
++    "renameMove": "Переименовать или переместить",
++    "moveHelp": "Введите новый путь относительно корня рабочей папки.",
++    "targetPath": "Новый путь",
++    "moved": "Перемещено в {{name}}",
++    "edit": "Редактировать",
++    "editorDescription": "Редактирование текста этого файла.",
++    "save": "Сохранить",
++    "saving": "Сохранение…",
++    "discard": "Отменить изменения",
++    "saved": "Файл {{name}} сохранён",
++    "changed": "Файл изменился после открытия. Закройте редактор и откройте файл заново.",
++    "notEditable": "Редактировать можно только текстовые файлы размером до {{limit}}",
++    "delete": "Удалить",
++    "deleteTitle": "Удалить {{name}}?",
++    "deleteDescription": "Объект перемещается в папку .trash рабочей папки. Ничего не удаляется безвозвратно.",
++    "deleted": "{{name}} перемещён в корзину",
++    "replaceTitle": "Заменить {{name}}?",
++    "replaceDescription": "Существующий файл будет перезаписан новой загрузкой. Отменить это нельзя.",
++    "replace": "Заменить",
++    "replaced": "Файл {{name}} заменён",
++    "actionDisabled": "Это действие выключено в настройках",
++    "actionExists": "Объект с таким именем уже существует",
++    "actionFailed": "Не удалось выполнить действие"
+   },
+   "updates": {
+     "guide": {
+@@ -1789,6 +1817,22 @@
+       "configureProvider": "Настроить провайдера",
+       "languageAuto": "Автоматически",
+       "invalidLanguage": "2–3 латинские буквы, например ru"
++    },
++    "fileActions": {
++      "title": "Действия панели файлов",
++      "description": "Необязательные действия панели файлов. По умолчанию все выключены, а выключенное действие шлюз отклоняет.",
++      "createFolders": "Новые папки",
++      "createFoldersHelp": "Разрешить панели файлов создавать папку в открытой папке.",
++      "renameMove": "Переименование и перемещение",
++      "renameMoveHelp": "Разрешить панели файлов переименовывать файл или папку и перемещать их в другую папку.",
++      "editText": "Редактирование текстовых файлов",
++      "editTextHelp": "Разрешить панели файлов открывать текстовый файл размером до {{limit}} и сохранять изменения.",
++      "overwriteUploads": "Перезапись при загрузке",
++      "overwriteUploadsHelp": "Разрешить загрузке заменять существующий файл после подтверждения.",
++      "overwriteUploadsWarning": "Предупреждение: заменённый файл нельзя восстановить из панели файлов.",
++      "delete": "Удаление",
++      "deleteHelp": "Разрешить панели файлов удалять файл или папку после подтверждения.",
++      "deleteWarning": "Предупреждение: удалённые объекты перемещаются в папку .trash рабочей папки и остаются там, пока вы не очистите её сами."
+     }
+   },
+   "chat": {
+diff --git a/webui/src/i18n/locales/vi/common.json b/webui/src/i18n/locales/vi/common.json
+index f8fa03444..7937cd09c 100644
+--- a/webui/src/i18n/locales/vi/common.json
++++ b/webui/src/i18n/locales/vi/common.json
+@@ -24,7 +24,35 @@
+     "searching": "Đang tìm…",
+     "searchFailed": "Không thể tìm trong thư mục này",
+     "searchTruncated": "Chỉ hiển thị những kết quả đầu tiên",
+-    "viewerDescription": "Bản xem trước của tệp đã chọn."
++    "viewerDescription": "Bản xem trước của tệp đã chọn.",
++    "actions": "Thao tác",
++    "newFolder": "Thư mục mới",
++    "folderName": "Tên thư mục",
++    "create": "Tạo",
++    "created": "Đã tạo {{name}}",
++    "renameMove": "Đổi tên hoặc di chuyển",
++    "moveHelp": "Nhập đường dẫn mới, tính từ thư mục gốc của không gian làm việc.",
++    "targetPath": "Đường dẫn mới",
++    "moved": "Đã di chuyển tới {{name}}",
++    "edit": "Chỉnh sửa",
++    "editorDescription": "Chỉnh sửa văn bản của tệp này.",
++    "save": "Lưu",
++    "saving": "Đang lưu…",
++    "discard": "Bỏ thay đổi",
++    "saved": "Đã lưu {{name}}",
++    "changed": "Tệp này đã thay đổi kể từ khi bạn mở. Hãy đóng trình chỉnh sửa và mở lại.",
++    "notEditable": "Chỉ có thể chỉnh sửa tệp văn bản tối đa {{limit}}",
++    "delete": "Xóa",
++    "deleteTitle": "Xóa {{name}}?",
++    "deleteDescription": "Mục này được chuyển vào thư mục .trash trong không gian làm việc. Không có gì bị xóa vĩnh viễn.",
++    "deleted": "Đã chuyển {{name}} vào thùng rác",
++    "replaceTitle": "Thay thế {{name}}?",
++    "replaceDescription": "Tệp hiện có sẽ bị ghi đè bằng tệp tải lên mới. Không thể hoàn tác.",
++    "replace": "Thay thế",
++    "replaced": "Đã thay thế {{name}}",
++    "actionDisabled": "Thao tác này đã tắt trong Cài đặt",
++    "actionExists": "Đã có mục cùng tên này",
++    "actionFailed": "Thao tác thất bại"
+   },
+   "updates": {
+     "guide": {
+@@ -1789,6 +1817,22 @@
+       "configureProvider": "Cấu hình nhà cung cấp",
+       "languageAuto": "Tự động",
+       "invalidLanguage": "Dùng 2–3 chữ cái Latinh, ví dụ: vi"
++    },
++    "fileActions": {
++      "title": "Thao tác của bảng Tệp",
++      "description": "Các thao tác tùy chọn của bảng Tệp. Mặc định tất cả đều tắt, và cổng từ chối thao tác đã tắt.",
++      "createFolders": "Thư mục mới",
++      "createFoldersHelp": "Cho phép bảng Tệp tạo thư mục trong thư mục đang mở.",
++      "renameMove": "Đổi tên và di chuyển",
++      "renameMoveHelp": "Cho phép bảng Tệp đổi tên tệp hoặc thư mục và chuyển sang thư mục khác.",
++      "editText": "Chỉnh sửa tệp văn bản",
++      "editTextHelp": "Cho phép bảng Tệp mở tệp văn bản tối đa {{limit}} và lưu thay đổi.",
++      "overwriteUploads": "Ghi đè khi tải lên",
++      "overwriteUploadsHelp": "Cho phép tệp tải lên thay thế tệp đã có, sau khi xác nhận.",
++      "overwriteUploadsWarning": "Cảnh báo: không thể khôi phục tệp đã thay thế từ bảng Tệp.",
++      "delete": "Xóa",
++      "deleteHelp": "Cho phép bảng Tệp xóa tệp hoặc thư mục sau khi xác nhận.",
++      "deleteWarning": "Cảnh báo: các mục đã xóa được chuyển vào thư mục .trash trong không gian làm việc và nằm ở đó cho đến khi bạn tự dọn."
+     }
+   },
+   "chat": {
+diff --git a/webui/src/i18n/locales/zh-CN/common.json b/webui/src/i18n/locales/zh-CN/common.json
+index 2fe2fd002..d0b277622 100644
+--- a/webui/src/i18n/locales/zh-CN/common.json
++++ b/webui/src/i18n/locales/zh-CN/common.json
+@@ -24,7 +24,35 @@
+     "searching": "正在搜索…",
+     "searchFailed": "无法搜索此文件夹",
+     "searchTruncated": "仅显示前几个结果",
+-    "viewerDescription": "所选文件的预览。"
++    "viewerDescription": "所选文件的预览。",
++    "actions": "操作",
++    "newFolder": "新建文件夹",
++    "folderName": "文件夹名称",
++    "create": "创建",
++    "created": "已创建 {{name}}",
++    "renameMove": "重命名或移动",
++    "moveHelp": "输入相对于工作区根目录的新路径。",
++    "targetPath": "新路径",
++    "moved": "已移动到 {{name}}",
++    "edit": "编辑",
++    "editorDescription": "编辑此文件的文本。",
++    "save": "保存",
++    "saving": "正在保存…",
++    "discard": "放弃更改",
++    "saved": "已保存 {{name}}",
++    "changed": "此文件在打开后已被更改。请关闭编辑器并重新打开。",
++    "notEditable": "只能编辑不超过 {{limit}} 的文本文件",
++    "delete": "删除",
++    "deleteTitle": "删除 {{name}}？",
++    "deleteDescription": "该项会移动到工作区的 .trash 文件夹。不会永久删除任何内容。",
++    "deleted": "已将 {{name}} 移到回收站",
++    "replaceTitle": "替换 {{name}}？",
++    "replaceDescription": "现有文件将被新上传的文件覆盖。此操作无法撤销。",
++    "replace": "替换",
++    "replaced": "已替换 {{name}}",
++    "actionDisabled": "此操作已在设置中关闭",
++    "actionExists": "同名项目已存在",
++    "actionFailed": "操作失败"
+   },
+   "updates": {
+     "guide": {
+@@ -1789,6 +1817,22 @@
+       "configureProvider": "配置提供商",
+       "languageAuto": "自动",
+       "invalidLanguage": "用 2–3 个英文字母，如 zh"
++    },
++    "fileActions": {
++      "title": "文件面板操作",
++      "description": "文件面板的可选操作。默认全部关闭，网关会拒绝已关闭的操作。",
++      "createFolders": "新建文件夹",
++      "createFoldersHelp": "允许文件面板在当前打开的文件夹中新建文件夹。",
++      "renameMove": "重命名和移动",
++      "renameMoveHelp": "允许文件面板重命名文件或文件夹，并将其移动到其他文件夹。",
++      "editText": "编辑文本文件",
++      "editTextHelp": "允许文件面板打开不超过 {{limit}} 的文本文件并保存更改。",
++      "overwriteUploads": "覆盖上传",
++      "overwriteUploadsHelp": "允许上传在确认后替换已有文件。",
++      "overwriteUploadsWarning": "警告：被替换的文件无法从文件面板恢复。",
++      "delete": "删除",
++      "deleteHelp": "允许文件面板在确认后删除文件或文件夹。",
++      "deleteWarning": "警告：被删除的项目会移到工作区的 .trash 文件夹，并一直保留到您手动清空。"
+     }
+   },
+   "chat": {
+diff --git a/webui/src/i18n/locales/zh-TW/common.json b/webui/src/i18n/locales/zh-TW/common.json
+index 6b6fe70fc..05d5783a3 100644
+--- a/webui/src/i18n/locales/zh-TW/common.json
++++ b/webui/src/i18n/locales/zh-TW/common.json
+@@ -24,7 +24,35 @@
+     "searching": "正在搜尋…",
+     "searchFailed": "無法搜尋此資料夾",
+     "searchTruncated": "僅顯示前幾個結果",
+-    "viewerDescription": "所選檔案的預覽。"
++    "viewerDescription": "所選檔案的預覽。",
++    "actions": "操作",
++    "newFolder": "新增資料夾",
++    "folderName": "資料夾名稱",
++    "create": "建立",
++    "created": "已建立 {{name}}",
++    "renameMove": "重新命名或移動",
++    "moveHelp": "輸入相對於工作區根目錄的新路徑。",
++    "targetPath": "新路徑",
++    "moved": "已移動到 {{name}}",
++    "edit": "編輯",
++    "editorDescription": "編輯此檔案的文字。",
++    "save": "儲存",
++    "saving": "正在儲存…",
++    "discard": "捨棄變更",
++    "saved": "已儲存 {{name}}",
++    "changed": "此檔案在開啟後已變更。請關閉編輯器並重新開啟。",
++    "notEditable": "只能編輯不超過 {{limit}} 的文字檔",
++    "delete": "刪除",
++    "deleteTitle": "刪除 {{name}}？",
++    "deleteDescription": "該項目會移動到工作區的 .trash 資料夾。不會永久刪除任何內容。",
++    "deleted": "已將 {{name}} 移到垃圾桶",
++    "replaceTitle": "取代 {{name}}？",
++    "replaceDescription": "現有檔案將被新上傳的檔案覆寫。此操作無法復原。",
++    "replace": "取代",
++    "replaced": "已取代 {{name}}",
++    "actionDisabled": "此操作已在設定中關閉",
++    "actionExists": "同名項目已存在",
++    "actionFailed": "操作失敗"
+   },
+   "updates": {
+     "guide": {
+@@ -1789,6 +1817,22 @@
+       "configureProvider": "設定供應商",
+       "languageAuto": "自動",
+       "invalidLanguage": "用 2–3 個英文字母，如 zh"
++    },
++    "fileActions": {
++      "title": "檔案面板操作",
++      "description": "檔案面板的選用操作。預設全部關閉，閘道會拒絕已關閉的操作。",
++      "createFolders": "新增資料夾",
++      "createFoldersHelp": "允許檔案面板在目前開啟的資料夾中新增資料夾。",
++      "renameMove": "重新命名與移動",
++      "renameMoveHelp": "允許檔案面板重新命名檔案或資料夾，並將其移動到其他資料夾。",
++      "editText": "編輯文字檔",
++      "editTextHelp": "允許檔案面板開啟不超過 {{limit}} 的文字檔並儲存變更。",
++      "overwriteUploads": "覆寫上傳",
++      "overwriteUploadsHelp": "允許上傳在確認後取代既有檔案。",
++      "overwriteUploadsWarning": "警告：被取代的檔案無法從檔案面板復原。",
++      "delete": "刪除",
++      "deleteHelp": "允許檔案面板在確認後刪除檔案或資料夾。",
++      "deleteWarning": "警告：被刪除的項目會移到工作區的 .trash 資料夾，並一直保留到您手動清空。"
+     }
+   },
+   "chat": {
+diff --git a/webui/src/lib/api.ts b/webui/src/lib/api.ts
+index b0cc9e691..bff8fde42 100644
+--- a/webui/src/lib/api.ts
++++ b/webui/src/lib/api.ts
+@@ -13,6 +13,7 @@ import type {
+   SessionModelOptions,
+   ContextGraph,
+   CliAppsPayload,
++  FileActionsSettingsUpdate,
+   FilePreviewPayload,
+   FileReferenceMetadata,
+   ImageGenerationSettingsUpdate,
+@@ -1522,6 +1523,13 @@ export async function updateNetworkSafetySettings(
+   );
+ }
+ 
++export async function updateFileActionsSettings(
++  transport: WebUIMutationTransport,
++  update: FileActionsSettingsUpdate,
++): Promise<SettingsPayload> {
++  return mutation<SettingsPayload>(transport, "settings.file_actions.update", { ...update });
++}
++
+ export async function updateImageGenerationSettings(
+   transport: WebUIMutationTransport,
+   update: ImageGenerationSettingsUpdate,
+diff --git a/webui/src/lib/types.ts b/webui/src/lib/types.ts
+index eb18d0863..e23dc4902 100644
+--- a/webui/src/lib/types.ts
++++ b/webui/src/lib/types.ts
+@@ -1084,6 +1084,8 @@ export interface SettingsPayload extends RestartState {
+     }>;
+     updated_at?: string | null;
+   };
++  /** Optional Files panel actions; every switch is off unless the gateway enables it. */
++  file_actions?: FileActionsSettingsUpdate;
+   advanced: {
+     restrict_to_workspace: boolean;
+     workspace_sandbox?: {
+@@ -1554,6 +1556,14 @@ export interface NetworkSafetySettingsUpdate {
+   webuiDefaultAccessMode: WebuiDefaultAccessMode;
+ }
+ 
++export interface FileActionsSettingsUpdate {
++  createFolders: boolean;
++  renameMove: boolean;
++  editText: boolean;
++  overwriteUploads: boolean;
++  delete: boolean;
++}
++
+ export interface ImageGenerationSettingsUpdate {
+   enabled: boolean;
+   provider: string;
+diff --git a/webui/src/lib/workspace-files.ts b/webui/src/lib/workspace-files.ts
+index 4c7cfda6e..d661b567f 100644
+--- a/webui/src/lib/workspace-files.ts
++++ b/webui/src/lib/workspace-files.ts
+@@ -7,12 +7,30 @@ export interface WorkspaceFileEntry {
+   modified: string;
+ }
+ 
++/** Optional actions the gateway configuration enables; every one is off by default. */
++export interface WorkspaceFilesActions {
++  createFolders: boolean;
++  renameMove: boolean;
++  editText: boolean;
++  overwriteUploads: boolean;
++  delete: boolean;
++}
++
++export const NO_WORKSPACE_FILE_ACTIONS: WorkspaceFilesActions = {
++  createFolders: false,
++  renameMove: false,
++  editText: false,
++  overwriteUploads: false,
++  delete: false,
++};
++
+ export interface WorkspaceFilesPayload {
+   path: string;
+   parent: string | null;
+   entries: WorkspaceFileEntry[];
+   truncated: boolean;
+   can_upload: boolean;
++  actions?: WorkspaceFilesActions;
+ }
+ 
+ export interface WorkspaceFileUpload {
+@@ -21,10 +39,19 @@ export interface WorkspaceFileUpload {
+   size: number;
+ }
+ 
++export interface WorkspaceFileText {
++  path: string;
++  content: string;
++  version: string;
++  size: number;
++}
++
+ const FILE_NAME_HEADER = "X-File-Name";
+ // Mirrors MAX_DOWNLOAD_BYTES in nanobot/webui/workspace_files.py: a larger file
+ // is refused by the gateway, so the panel offers no download link for it.
+ export const MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024;
++// Mirrors MAX_EDIT_BYTES in nanobot/webui/workspace_files.py.
++export const MAX_EDIT_BYTES = 1024 * 1024;
+ // A file close to the upload limit can take longer than an ordinary API call.
+ const UPLOAD_TIMEOUT_MS = 120_000;
+ 
+@@ -32,6 +59,14 @@ function sessionPath(key: string): string {
+   return `/api/sessions/${encodeURIComponent(key)}`;
+ }
+ 
++function postJson<T>(url: string, token: string, body: unknown): Promise<T> {
++  return request<T>(url, token, {
++    method: "POST",
++    headers: { "Content-Type": "application/json" },
++    body: JSON.stringify(body),
++  });
++}
++
+ export function workspaceFileDownloadUrl(token: string, key: string, path: string): string {
+   const query = new URLSearchParams({ path, token });
+   return `${sessionPath(key)}/files/download?${query}`;
+@@ -89,8 +124,10 @@ export function uploadWorkspaceFile(
+   key: string,
+   path: string,
+   file: File,
++  overwrite = false,
+ ): Promise<WorkspaceFileUpload> {
+   const query = new URLSearchParams({ path });
++  if (overwrite) query.set("overwrite", "1");
+   return request<WorkspaceFileUpload>(
+     `${sessionPath(key)}/files/upload?${query}`,
+     token,
+@@ -106,6 +143,55 @@ export function uploadWorkspaceFile(
+   );
+ }
+ 
++export function createWorkspaceFolder(
++  token: string,
++  key: string,
++  path: string,
++  name: string,
++): Promise<{ name: string; path: string }> {
++  return postJson(`${sessionPath(key)}/files/mkdir`, token, { path, name });
++}
++
++export function moveWorkspaceEntry(
++  token: string,
++  key: string,
++  path: string,
++  target: string,
++): Promise<{ path: string }> {
++  return postJson(`${sessionPath(key)}/files/move`, token, { path, target });
++}
++
++export function deleteWorkspaceEntry(
++  token: string,
++  key: string,
++  path: string,
++): Promise<{ path: string; trash: string }> {
++  return postJson(`${sessionPath(key)}/files/delete`, token, { path });
++}
++
++export function fetchWorkspaceFileText(
++  token: string,
++  key: string,
++  path: string,
++): Promise<WorkspaceFileText> {
++  const query = new URLSearchParams({ path });
++  return request<WorkspaceFileText>(
++    `${sessionPath(key)}/files/content?${query}`,
++    token,
++    { cache: "no-store" },
++  );
++}
++
++export function saveWorkspaceFileText(
++  token: string,
++  key: string,
++  path: string,
++  content: string,
++  version: string,
++): Promise<WorkspaceFileText> {
++  return postJson(`${sessionPath(key)}/files/content`, token, { path, content, version });
++}
++
+ export function joinWorkspacePath(directory: string, name: string): string {
+   return directory ? `${directory}/${name}` : name;
+ }
+diff --git a/webui/src/tests/files-panel.test.tsx b/webui/src/tests/files-panel.test.tsx
+index 7a8690301..73ffcd26d 100644
+--- a/webui/src/tests/files-panel.test.tsx
++++ b/webui/src/tests/files-panel.test.tsx
+@@ -15,6 +15,30 @@ const MODIFIED = "2026-01-01T00:00:00+00:00";
+ interface PayloadOverrides {
+   truncated?: boolean;
+   can_upload?: boolean;
++  actions?: Record<string, boolean>;
++}
++
++const ALL_ACTIONS = {
++  createFolders: true,
++  renameMove: true,
++  editText: true,
++  overwriteUploads: true,
++  delete: true,
++};
++
++/** The listing reports which optional actions the gateway enforces. */
++function enabled(...names: Array<keyof typeof ALL_ACTIONS>) {
++  return Object.fromEntries(
++    Object.keys(ALL_ACTIONS).map((key) => [key, names.includes(key as keyof typeof ALL_ACTIONS)]),
++  );
++}
++
++function postCall() {
++  return fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
++}
++
++function postBody(init: RequestInit | undefined) {
++  return JSON.parse(String(init?.body));
+ }
+ 
+ function payload(path: string, showHidden: boolean, overrides: PayloadOverrides = {}) {
+@@ -461,7 +485,10 @@ describe("FilesPanel", () => {
+ 
+     await user.click(screen.getByRole("switch", { name: "Search in subfolders" }));
+ 
+-    expect(await screen.findByText("docs/deep/inner.txt")).toBeInTheDocument();
++    // A result shows its own name; the folder it lives in goes to the meta line.
++    const result = await screen.findByText("inner.txt");
++    expect(within(result.closest("li") as HTMLElement).getByTestId("files-row-meta"))
++      .toHaveTextContent("docs/deep");
+     expect(screen.getByText("Only the first results are shown")).toBeInTheDocument();
+     const searchCall = fetchMock.mock.calls.find(([url]) => String(url).includes("/files/search?"));
+     expect(String(searchCall?.[0])).toBe("/api/sessions/websocket%3Aa/files/search?path=&q=inner&hidden=0");
+@@ -512,4 +539,369 @@ describe("FilesPanel", () => {
+     await user.hover(name);
+     expect(await screen.findByRole("tooltip")).toHaveTextContent(longName);
+   });
++
++  it("keeps the buttons beside the name and the size and date on one meta line", async () => {
++    const user = userEvent.setup();
++    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
++      const query = listingQuery(input);
++      return jsonResponse(payload(query.get("path") ?? "", query.get("hidden") === "1", {
++        actions: enabled("delete"),
++      }));
++    });
++    renderPanel();
++    await user.click(screen.getByRole("button", { name: "Files" }));
++    await screen.findByText("notes.md");
++
++    for (const row of screen.getAllByTestId("files-row")) {
++      const text = within(row).getByTestId("files-row-text");
++      const actions = within(row).getByTestId("files-row-actions");
++      // The two columns share one line, so the buttons cannot drop under the meta line.
++      const line = text.parentElement as HTMLElement;
++      expect(actions.parentElement).toBe(line);
++      expect(line.children).toHaveLength(2);
++      expect(line).toHaveClass("flex", "items-center");
++      expect(text).toHaveClass("min-w-0", "flex-1");
++      expect(actions).toHaveClass("shrink-0");
++      expect(within(text).getByTestId("files-row-meta")).toHaveClass("truncate");
++    }
++
++    const file = screen.getByText("notes.md").closest("li") as HTMLElement;
++    const fileActions = within(file).getByTestId("files-row-actions");
++    expect(fileActions).toContainElement(within(file).getByRole("link", { name: /Download/ }));
++    expect(fileActions).toContainElement(within(file).getByRole("button", { name: "Open" }));
++    expect(fileActions).toContainElement(within(file).getByRole("button", { name: "Actions — notes.md" }));
++
++    // The size and the date are one element, not two.
++    const meta = within(file).getByTestId("files-row-meta");
++    expect(meta).toHaveTextContent("2.0 KB");
++    expect(meta.textContent).toContain("·");
++    expect(meta.children).toHaveLength(0);
++
++    const folder = screen.getByRole("button", { name: "docs/" }).closest("li") as HTMLElement;
++    expect(within(folder).getByTestId("files-row-text"))
++      .toContainElement(within(folder).getByRole("button", { name: "docs/" }));
++    expect(within(folder).getByTestId("files-row-actions"))
++      .toContainElement(within(folder).getByRole("button", { name: "Actions — docs/" }));
++  });
++
++  it("shows only the actions the listing reports", async () => {
++    const user = userEvent.setup();
++    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
++      const query = listingQuery(input);
++      return jsonResponse(payload(query.get("path") ?? "", query.get("hidden") === "1", {
++        actions: enabled("createFolders", "editText", "delete"),
++      }));
++    });
++    renderPanel();
++    await user.click(screen.getByRole("button", { name: "Files" }));
++    expect(await screen.findByText("notes.md")).toBeInTheDocument();
++
++    expect(screen.getByRole("button", { name: "New folder" })).toBeInTheDocument();
++    // Every row's menu names the entry it opens, so the rows can be told apart.
++    const menus = screen.getAllByRole("button", { name: /^Actions — / });
++    expect(menus.map((menu) => menu.getAttribute("aria-label"))).toEqual([
++      "Actions — docs/", "Actions — notes.md",
++    ]);
++    expect(menus[1]).toHaveAttribute("aria-haspopup", "menu");
++    await user.click(menus[1]);
++
++    expect(await screen.findByRole("menuitem", { name: "Edit" })).toBeInTheDocument();
++    expect(screen.getByRole("menuitem", { name: "Delete" })).toBeInTheDocument();
++    expect(screen.queryByRole("menuitem", { name: "Rename or move" })).not.toBeInTheDocument();
++  });
++
++  it("offers no action buttons when the listing reports none", async () => {
++    const user = userEvent.setup();
++    renderPanel();
++    await user.click(screen.getByRole("button", { name: "Files" }));
++    expect(await screen.findByText("notes.md")).toBeInTheDocument();
++
++    expect(screen.queryByRole("button", { name: "New folder" })).not.toBeInTheDocument();
++    expect(screen.queryByRole("button", { name: /^Actions — / })).not.toBeInTheDocument();
++  });
++
++  it("creates a folder in the open folder", async () => {
++    const user = userEvent.setup();
++    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
++      if (init?.method === "POST") return jsonResponse({ name: "drafts", path: "drafts" }, 201);
++      const query = listingQuery(input);
++      return jsonResponse(payload(query.get("path") ?? "", query.get("hidden") === "1", {
++        actions: enabled("createFolders"),
++      }));
++    });
++    renderPanel();
++    await user.click(screen.getByRole("button", { name: "Files" }));
++    await screen.findByText("notes.md");
++
++    await user.click(screen.getByRole("button", { name: "New folder" }));
++    await user.type(screen.getByLabelText("Folder name"), "drafts");
++    await user.click(screen.getByRole("button", { name: "Create" }));
++
++    await waitFor(() => expect(screen.getByText("Created drafts")).toBeInTheDocument());
++    const [url, init] = postCall() ?? [];
++    expect(String(url)).toBe("/api/sessions/websocket%3Aa/files/mkdir");
++    expect(postBody(init)).toEqual({ path: "", name: "drafts" });
++  });
++
++  it("renames or moves an entry through the row menu", async () => {
++    const user = userEvent.setup();
++    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
++      if (init?.method === "POST") return jsonResponse({ path: "docs/renamed.md" });
++      const query = listingQuery(input);
++      return jsonResponse(payload(query.get("path") ?? "", query.get("hidden") === "1", {
++        actions: enabled("renameMove"),
++      }));
++    });
++    renderPanel();
++    await user.click(screen.getByRole("button", { name: "Files" }));
++    await screen.findByText("notes.md");
++
++    await user.click(screen.getAllByRole("button", { name: /^Actions — / })[1]);
++    await user.click(await screen.findByRole("menuitem", { name: "Rename or move" }));
++    const field = screen.getByLabelText("New path");
++    await user.clear(field);
++    await user.type(field, "docs/renamed.md");
++    await user.click(screen.getByRole("button", { name: "Save" }));
++
++    await waitFor(() => expect(screen.getByText("Moved to docs/renamed.md")).toBeInTheDocument());
++    const [url, init] = postCall() ?? [];
++    expect(String(url)).toBe("/api/sessions/websocket%3Aa/files/move");
++    expect(postBody(init)).toEqual({ path: "notes.md", target: "docs/renamed.md" });
++  });
++
++  it("asks before deleting and moves the item to the trash", async () => {
++    const user = userEvent.setup();
++    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
++      if (init?.method === "POST") return jsonResponse({ path: "notes.md", trash: ".trash/20260101T000000000000Z/notes.md" });
++      const query = listingQuery(input);
++      return jsonResponse(payload(query.get("path") ?? "", query.get("hidden") === "1", {
++        actions: enabled("delete"),
++      }));
++    });
++    renderPanel();
++    await user.click(screen.getByRole("button", { name: "Files" }));
++    await screen.findByText("notes.md");
++
++    await user.click(screen.getAllByRole("button", { name: /^Actions — / })[1]);
++    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
++    const confirm = screen.getByRole("dialog", { name: "Delete notes.md?" });
++    // Nothing is sent until the confirmation is accepted.
++    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
++    await user.click(within(confirm).getByRole("button", { name: "Delete" }));
++
++    await waitFor(() => expect(screen.getByText("Moved notes.md to the trash")).toBeInTheDocument());
++    const [url, init] = postCall() ?? [];
++    expect(String(url)).toBe("/api/sessions/websocket%3Aa/files/delete");
++    expect(postBody(init)).toEqual({ path: "notes.md" });
++  });
++
++  it("reports an action the gateway refuses", async () => {
++    const user = userEvent.setup();
++    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
++      if (init?.method === "POST") return jsonResponse({ error: "file action disabled" }, 403);
++      const query = listingQuery(input);
++      return jsonResponse(payload(query.get("path") ?? "", query.get("hidden") === "1", {
++        actions: enabled("delete"),
++      }));
++    });
++    renderPanel();
++    await user.click(screen.getByRole("button", { name: "Files" }));
++    await screen.findByText("notes.md");
++
++    await user.click(screen.getAllByRole("button", { name: /^Actions — / })[1]);
++    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
++    await user.click(within(screen.getByRole("dialog", { name: "Delete notes.md?" })).getByRole("button", { name: "Delete" }));
++
++    await waitFor(() => expect(screen.getByText("This action is turned off in Settings")).toBeInTheDocument());
++    expect(screen.queryByText(/file action disabled/)).not.toBeInTheDocument();
++    // The confirmation stays open, so the user can read the refusal before closing it.
++    const refused = screen.getByRole("dialog", { name: "Delete notes.md?" });
++    await user.click(within(refused).getByRole("button", { name: "Cancel" }));
++    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Delete notes.md?" })).not.toBeInTheDocument());
++  });
++
++  it("edits a text file and saves it with the version it was opened with", async () => {
++    const user = userEvent.setup();
++    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
++      const url = String(input);
++      if (init?.method === "POST") return jsonResponse({ path: "notes.md", content: "hello!", version: "v2", size: 6 });
++      if (url.includes("/files/content?")) {
++        return jsonResponse({ path: "notes.md", content: "hello", version: "v1", size: 5 });
++      }
++      const query = listingQuery(input);
++      return jsonResponse(payload(query.get("path") ?? "", query.get("hidden") === "1", {
++        actions: enabled("editText"),
++      }));
++    });
++    renderPanel();
++    await user.click(screen.getByRole("button", { name: "Files" }));
++    await screen.findByText("notes.md");
++
++    // Only files can be edited, so only the file row has a menu.
++    await user.click(screen.getByRole("button", { name: /^Actions — / }));
++    await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
++    const editor = await screen.findByRole("dialog", { name: "notes.md" });
++    const text = within(editor).getByLabelText("Edit");
++    await user.type(text, "!");
++    await user.click(within(editor).getByRole("button", { name: "Save" }));
++
++    await waitFor(() => expect(screen.getByText("Saved notes.md")).toBeInTheDocument());
++    const [url, init] = postCall() ?? [];
++    expect(String(url)).toBe("/api/sessions/websocket%3Aa/files/content");
++    expect(postBody(init)).toEqual({ path: "notes.md", content: "hello!", version: "v1" });
++    await waitFor(() => expect(screen.queryByRole("dialog", { name: "notes.md" })).not.toBeInTheDocument());
++  });
++
++  it("keeps the editor open when the file changed since it was opened", async () => {
++    const user = userEvent.setup();
++    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
++      const url = String(input);
++      if (init?.method === "POST") return jsonResponse({ error: "file changed" }, 409);
++      if (url.includes("/files/content?")) {
++        return jsonResponse({ path: "notes.md", content: "hello", version: "v1", size: 5 });
++      }
++      const query = listingQuery(input);
++      return jsonResponse(payload(query.get("path") ?? "", query.get("hidden") === "1", {
++        actions: enabled("editText"),
++      }));
++    });
++    renderPanel();
++    await user.click(screen.getByRole("button", { name: "Files" }));
++    await screen.findByText("notes.md");
++
++    // Only files can be edited, so only the file row has a menu.
++    await user.click(screen.getByRole("button", { name: /^Actions — / }));
++    await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
++    const editor = await screen.findByRole("dialog", { name: "notes.md" });
++    await user.click(within(editor).getByRole("button", { name: "Save" }));
++
++    await waitFor(() => expect(screen.getByText(
++      "This file changed since you opened it. Close the editor and open it again.",
++    )).toBeInTheDocument());
++    expect(screen.getByRole("dialog", { name: "notes.md" })).toBeInTheDocument();
++    await user.click(within(screen.getByRole("dialog", { name: "notes.md" })).getByRole("button", { name: "Discard" }));
++    await waitFor(() => expect(screen.queryByRole("dialog", { name: "notes.md" })).not.toBeInTheDocument());
++  });
++
++  it("asks before replacing an existing file and then sends the overwrite flag", async () => {
++    const user = userEvent.setup();
++    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
++      const url = String(input);
++      if (init?.method === "POST") {
++        return url.includes("overwrite=1")
++          ? jsonResponse({ name: "notes.md", path: "notes.md", size: 1 }, 201)
++          : jsonResponse({ error: "a file with this name already exists" }, 409);
++      }
++      const query = listingQuery(input);
++      return jsonResponse(payload(query.get("path") ?? "", query.get("hidden") === "1", {
++        actions: enabled("overwriteUploads"),
++      }));
++    });
++    renderPanel();
++    await user.click(screen.getByRole("button", { name: "Files" }));
++    await screen.findByText("notes.md");
++
++    const input = screen.getByLabelText("Upload", { selector: "input" });
++    await user.upload(input, new File(["x"], "notes.md", { type: "text/plain" }));
++    const confirm = await screen.findByRole("dialog", { name: "Replace notes.md?" });
++    await user.click(within(confirm).getByRole("button", { name: "Replace" }));
++
++    await waitFor(() => expect(screen.getByText("Replaced notes.md")).toBeInTheDocument());
++    const uploads = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
++    expect(uploads).toHaveLength(2);
++    expect(String(uploads[0][0])).toBe("/api/sessions/websocket%3Aa/files/upload?path=");
++    expect(String(uploads[1][0])).toBe("/api/sessions/websocket%3Aa/files/upload?path=&overwrite=1");
++  });
++
++  it("asks about each existing name and still uploads the other files", async () => {
++    const user = userEvent.setup();
++    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
++      const url = String(input);
++      if (init?.method === "POST") {
++        const headers = init.headers as Record<string, string>;
++        const name = decodeURIComponent(headers["X-File-Name"]);
++        if (url.includes("overwrite=1")) return jsonResponse({ name, path: name, size: 1 }, 201);
++        if (name !== "fresh.txt") return jsonResponse({ error: "a file with this name already exists" }, 409);
++        return jsonResponse({ name, path: name, size: 1 }, 201);
++      }
++      const query = listingQuery(input);
++      return jsonResponse(payload(query.get("path") ?? "", query.get("hidden") === "1", {
++        actions: enabled("overwriteUploads"),
++      }));
++    });
++    renderPanel();
++    await user.click(screen.getByRole("button", { name: "Files" }));
++    await screen.findByText("notes.md");
++
++    const input = screen.getByLabelText("Upload", { selector: "input" });
++    await user.upload(input, [
++      new File(["x"], "notes.md", { type: "text/plain" }),
++      new File(["x"], "fresh.txt", { type: "text/plain" }),
++      new File(["x"], "old.txt", { type: "text/plain" }),
++    ]);
++
++    // Every file was tried, so one existing name no longer drops the rest.
++    await waitFor(() => expect(screen.getByText("Uploaded fresh.txt")).toBeInTheDocument());
++    const attempts = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
++    expect(attempts.map(([, init]) => decodeURIComponent((init?.headers as Record<string, string>)["X-File-Name"])))
++      .toEqual(["notes.md", "fresh.txt", "old.txt"]);
++
++    // The first conflict is asked about, and the second one after it.
++    const first = await screen.findByRole("dialog", { name: "Replace notes.md?" });
++    await user.click(within(first).getByRole("button", { name: "Replace" }));
++    const second = await screen.findByRole("dialog", { name: "Replace old.txt?" });
++    await user.click(within(second).getByRole("button", { name: "Replace" }));
++
++    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Replace old.txt?" })).not.toBeInTheDocument());
++    const overwrites = fetchMock.mock.calls.filter(([url, init]) =>
++      init?.method === "POST" && String(url).includes("overwrite=1"));
++    expect(overwrites).toHaveLength(2);
++  });
++
++  it("asks the gateway for the search results again after an action", async () => {
++    const user = userEvent.setup();
++    const searchCalls = () => fetchMock.mock.calls
++      .filter(([url]) => String(url).includes("/files/search?")).length;
++    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
++      const url = String(input);
++      if (init?.method === "POST") {
++        return jsonResponse({ path: "docs/deep/inner.txt", trash: ".trash/stamp/docs/deep/inner.txt" });
++      }
++      const query = listingQuery(input);
++      if (url.includes("/files/search?")) {
++        return jsonResponse({
++          path: query.get("path") ?? "",
++          query: query.get("q") ?? "",
++          entries: [{
++            path: "docs/deep/inner.txt", name: "inner.txt", kind: "file", size: 12, modified: MODIFIED,
++          }],
++          truncated: false,
++          scanned: 3,
++        });
++      }
++      return jsonResponse(payload(query.get("path") ?? "", query.get("hidden") === "1", {
++        actions: enabled("delete"),
++      }));
++    });
++    renderPanel();
++    await user.click(screen.getByRole("button", { name: "Files" }));
++    await screen.findByText("notes.md");
++
++    await user.type(screen.getByLabelText("Filter files"), "inner");
++    await user.click(screen.getByRole("switch", { name: "Search in subfolders" }));
++    const found = await screen.findByText("inner.txt");
++    expect(within(found.closest("li") as HTMLElement).getByTestId("files-row-meta"))
++      .toHaveTextContent("docs/deep");
++    const before = searchCalls();
++
++    await user.click(screen.getByRole("button", { name: "Actions — docs/deep/inner.txt" }));
++    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
++    await user.click(within(screen.getByRole("dialog", { name: "Delete docs/deep/inner.txt?" }))
++      .getByRole("button", { name: "Delete" }));
++
++    await waitFor(() => expect(screen.getByText("Moved docs/deep/inner.txt to the trash")).toBeInTheDocument());
++    // The list under a running search is the search answer, so it is asked again.
++    await waitFor(() => expect(searchCalls()).toBeGreaterThan(before));
++  });
+ });
++
+diff --git a/webui/src/tests/settings-capabilities.test.tsx b/webui/src/tests/settings-capabilities.test.tsx
+index 693275df8..39d858d49 100644
+--- a/webui/src/tests/settings-capabilities.test.tsx
++++ b/webui/src/tests/settings-capabilities.test.tsx
+@@ -144,6 +144,43 @@ describe("Settings capabilities", () => {
+     await waitFor(() => expect(customProviderInput).toHaveValue("private/image-v2"));
+   });
+ 
++  it("shows and saves the optional Files panel actions", async () => {
++    const payload = settingsPayload();
++    payload.file_actions = {
++      createFolders: false, renameMove: true, editText: false, overwriteUploads: false, delete: false,
++    };
++    requestMutationMock.mockImplementation(async (_action, update) => ({
++      ...payload,
++      file_actions: { ...payload.file_actions, ...update },
++    }));
++    renderSettingsView({ initialSection: "capabilities", initialSettings: payload });
++
++    expect(screen.getByRole("heading", { name: "Files panel actions" })).toBeVisible();
++    expect(screen.getByText("Let the Files panel create a folder in the open folder.")).toBeVisible();
++    expect(screen.getByText(/Let the Files panel open a text file up to .+ and save changes\./)).toBeVisible();
++    expect(screen.getByText("Warning: a replaced file cannot be restored from the Files panel.")).toBeVisible();
++    expect(screen.getByText(
++      "Warning: deleted items move to the .trash folder in the workspace and stay there until you empty it yourself.",
++    )).toBeVisible();
++    expect(screen.getByRole("switch", { name: "New folders" })).not.toBeChecked();
++    expect(screen.getByRole("switch", { name: "Rename and move" })).toBeChecked();
++    expect(screen.getByRole("switch", { name: "Edit text files" })).not.toBeChecked();
++    expect(screen.getByRole("switch", { name: "Overwrite uploads" })).not.toBeChecked();
++    expect(screen.getByRole("switch", { name: "Delete" })).not.toBeChecked();
++    expect(requestMutationMock).not.toHaveBeenCalled();
++
++    fireEvent.click(screen.getByRole("switch", { name: "Delete" }));
++
++    await waitFor(() => expect(requestMutationMock).toHaveBeenCalledWith(
++      "settings.file_actions.update",
++      { createFolders: false, renameMove: true, editText: false, overwriteUploads: false, delete: true },
++      20_000,
++    ));
++    expect(await screen.findByRole("switch", { name: "Delete" })).toBeChecked();
++    // The gateway reads the saved switches on every request, so nothing waits for a restart.
++    expect(screen.queryByText("Changes take effect after restart")).not.toBeInTheDocument();
++  });
++
+   it("manages capability disclosure, switch queuing, and enabling or disabling image settings", async () => {
+     const disabledPayload = settingsPayload();
+     disabledPayload.image_generation.enabled = false;
+@@ -196,7 +233,8 @@ describe("Settings capabilities", () => {
+     expandPayload.image_generation.providers = [{ name: "openrouter", label: "OpenRouter", configured: true }];
+     expandPayload.runtime_config = { "tools.web.enable": true, "agents.defaults.dream.enabled": true };
+     renderSettingsView({ initialSection: "capabilities", initialSettings: expandPayload });
+-    expect(screen.getAllByRole("switch")).toHaveLength(4);
++    // Four capability switches plus the five Files panel actions.
++    expect(screen.getAllByRole("switch")).toHaveLength(9);
+     expect(screen.getByRole("button", { name: "Capabilities" })).toHaveAttribute("aria-current", "page");
+     const editor = screen.getByRole("button", { name: "Image generation" });
+     expect(editor).toHaveAttribute("aria-expanded", "false");

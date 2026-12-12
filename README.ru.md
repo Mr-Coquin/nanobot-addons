@@ -37,7 +37,7 @@
 
 | | Дополнение | Вид | Установка | Статус в апстриме | Описание |
 |---|---|---|---|---|---|
-| 📁 | [Файловый менеджер](addons/file-manager/) | Патч | ⏳ скоро | [![обсуждается](https://img.shields.io/badge/status-under_discussion-yellow.svg)](https://github.com/HKUDS/nanobot/issues/6822) | Просмотр, скачивание и загрузка файлов рабочей папки чата из WebUI. Создание/переименование/перемещение/редактирование/удаление в корзину — опциональные переключатели в настройках, по умолчанию выключены. |
+| 📁 | [Файловый менеджер](addons/file-manager/) | Патч | ✅ | [![обсуждается](https://img.shields.io/badge/status-under_discussion-yellow.svg)](https://github.com/HKUDS/nanobot/issues/6822) | Просмотр, скачивание и загрузка файлов рабочей папки чата из WebUI. Создание/переименование/перемещение/редактирование/удаление в корзину — опциональные переключатели в настройках, по умолчанию выключены. |
 | 🔊 | [Голосовые ответы (TTS)](addons/spoken-replies/) | Патч | ✅ | [![предложено](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7217) | Голосовые ответы в Telegram и в WebUI. |
 | 📄 | [Просмотр документов](addons/document-preview/) | Патч | ✅ | [![предложено](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7218) | Полноформатный просмотр PDF и документов Office в WebUI. |
 | 🖥️ | [Живой просмотр браузера](addons/browser-live-view/) | Патч (позже: контейнер-компаньон) | ✅ | [![отклонено в апстриме](https://img.shields.io/badge/status-declined_upstream-red.svg)](https://github.com/HKUDS/nanobot/issues/7216) | Наблюдать за браузером агента и перехватывать управление для входов и 2FA. |

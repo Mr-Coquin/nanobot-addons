@@ -1,0 +1,1476 @@
+From 2d9d62828ba02dfb67b594a78e80dd8ffca10f62 Mon Sep 17 00:00:00 2001
+From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 20:56:16 +0200
+Subject: [PATCH 1/5] feat(webui): add workspace file routes for listing,
+ download, and upload
+
+GET /api/sessions/<key>/files lists one workspace folder, GET .../files/download serves an attachment, and POST .../files/upload streams one new file. Every path is resolved inside the chat workspace root and checked again once the file is open; uploads never overwrite and never land in a hidden folder.
+---
+ .../tests/test_workspace_files_routes.py      | 695 ++++++++++++++++++
+ nanobot/webui/gateway_services.py             |   5 +
+ nanobot/webui/workspace_files.py              | 497 +++++++++++++
+ nanobot/webui/workspace_files_http.py         |  97 +++
+ nanobot/webui/ws_http.py                      |  82 +++
+ 5 files changed, 1376 insertions(+)
+ create mode 100644 nanobot/channels/websocket/tests/test_workspace_files_routes.py
+ create mode 100644 nanobot/webui/workspace_files.py
+ create mode 100644 nanobot/webui/workspace_files_http.py
+
+diff --git a/nanobot/channels/websocket/tests/test_workspace_files_routes.py b/nanobot/channels/websocket/tests/test_workspace_files_routes.py
+new file mode 100644
+index 000000000..be925bf7f
+--- /dev/null
++++ b/nanobot/channels/websocket/tests/test_workspace_files_routes.py
+@@ -0,0 +1,695 @@
++import json
++import os
++import subprocess
++import time
++from pathlib import Path
++from typing import Any
++from unittest.mock import MagicMock
++from urllib.parse import quote
++
++import pytest
++from aiohttp import web
++from aiohttp.test_utils import TestClient, TestServer
++from websockets.datastructures import Headers
++from websockets.http11 import Request
++
++from nanobot.channels.websocket.runtime import WebSocketConfig
++from nanobot.webui.gateway_services import GatewayServices, build_gateway_services
++from nanobot.webui.workspace_files import (
++    MAX_DOWNLOAD_BYTES,
++    MAX_SEARCH_RESULTS,
++    workspace_files_search,
++)
++
++_KEY = "websocket:files"
++_ENC = quote(_KEY, safe="")
++_AUTH = Headers([("Authorization", "Bearer tok")])
++_UPLOAD_HEADERS = {"Authorization": "Bearer tok"}
++_UPLOAD_PATH = f"/api/sessions/{_ENC}/files/upload"
++
++
++@pytest.fixture(autouse=True)
++def _isolate_runtime_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
++    monkeypatch.setattr("nanobot.config.paths.get_data_dir", lambda: tmp_path / "data")
++    monkeypatch.setattr("nanobot.config.loader._current_config_path", tmp_path / "config.json")
++
++
++def _gateway(workspace: Path, *, restrict: bool = False) -> GatewayServices:
++    config = WebSocketConfig.model_validate({
++        "enabled": True, "allowFrom": ["*"], "host": "127.0.0.1", "port": 29900,
++        "path": "/ws", "websocketRequiresToken": False,
++    })
++    gateway = build_gateway_services(
++        config=config,
++        bus=MagicMock(),
++        session_manager=None,
++        static_dist_path=None,
++        workspace_path=workspace,
++        default_restrict_to_workspace=restrict,
++        runtime_model_name=None,
++        runtime_surface="browser",
++        runtime_capabilities_overrides=None,
++    )
++    gateway.tokens.api_tokens["tok"] = time.monotonic() + 300.0
++    return gateway
++
++
++def _listing(gateway: GatewayServices, query: str = "", *, authorized: bool = True) -> Any:
++    return gateway.http._handle_workspace_files(
++        Request(f"/api/sessions/{_ENC}/files?{query}", _AUTH if authorized else Headers()),
++        _ENC,
++    )
++
++
++def _search(gateway: GatewayServices, query: str, *, authorized: bool = True) -> Any:
++    return gateway.http._handle_workspace_files_search(
++        Request(f"/api/sessions/{_ENC}/files/search?{query}", _AUTH if authorized else Headers()),
++        _ENC,
++    )
++
++
++def _download(gateway: GatewayServices, query: str, *, authorized: bool = True) -> Any:
++    return gateway.http._handle_workspace_file_download(
++        Request(f"/api/sessions/{_ENC}/files/download?{query}", _AUTH if authorized else Headers()),
++        _ENC,
++    )
++
++
++def _payload(response: Any) -> dict[str, Any]:
++    return json.loads(response.body.decode("utf-8"))
++
++
++async def _upload_client(gateway: GatewayServices) -> TestClient:
++    app = web.Application()
++    app.router.add_route("*", "/{tail:.*}", gateway.files.handle)
++    client = TestClient(TestServer(app))
++    await client.start_server()
++    return client
++
++
++def _workspace(tmp_path: Path) -> Path:
++    workspace = tmp_path / "workspace"
++    (workspace / "sub").mkdir(parents=True)
++    (workspace / "sub" / "inner.txt").write_bytes(b"inner\n")
++    (workspace / "notes.md").write_bytes(b"# notes\n")
++    (workspace / ".secret").write_bytes(b"hidden\n")
++    (workspace / "page.html").write_bytes(b"<script>alert(1)</script>")
++    (workspace / "shape.svg").write_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'/>")
++    (workspace / "crlf.txt").write_bytes(b"first\r\nsecond\r\n")
++    return workspace
++
++
++def _link_directory(link: Path, target: Path) -> None:
++    try:
++        link.symlink_to(target, target_is_directory=True)
++        return
++    except (OSError, NotImplementedError) as exc:
++        if os.name != "nt":
++            pytest.skip(f"links are unavailable: {exc}")
++    # Windows junctions need no elevated privileges, unlike directory symlinks.
++    result = subprocess.run(
++        ["cmd", "/c", "mklink", "/J", str(link), str(target)],
++        capture_output=True, check=False,
++    )
++    if result.returncode != 0:  # pragma: no cover - host without link support
++        pytest.skip("directory links are unavailable")
++
++
++def _swap_directory_on_open(
++    monkeypatch: pytest.MonkeyPatch, victim: Path, outside: Path,
++) -> Path:
++    """Replace *victim* with a link to *outside* just before it is first opened.
++
++    This is the check-then-open race in one deterministic step: the request has
++    already validated its path when the folder it points into is swapped.
++    """
++    real_open = os.open
++    moved = victim.with_name(f"{victim.name}.original")
++    swapped = False
++
++    def swapping_open(path: Any, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
++        nonlocal swapped
++        if not swapped and dir_fd is None and Path(path).is_relative_to(victim):
++            swapped = True
++            os.rename(victim, moved)
++            _link_directory(victim, outside)
++        return real_open(path, flags, mode, dir_fd=dir_fd)
++
++    monkeypatch.setattr(os, "open", swapping_open)
++    return moved
++
++
++def test_listing_requires_authentication_and_reports_entries(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    gateway = _gateway(workspace)
++
++    assert _listing(gateway, authorized=False).status_code == 401
++
++    response = _listing(gateway, "")
++    assert response.status_code == 200
++    assert response.headers["Cache-Control"] == "no-store"
++    payload = _payload(response)
++    assert "root" not in payload
++    assert payload["path"] == ""
++    assert payload["parent"] is None
++    assert payload["truncated"] is False
++    assert payload["can_upload"] is True
++    names = [entry["name"] for entry in payload["entries"]]
++    assert names == ["sub", "crlf.txt", "notes.md", "page.html", "shape.svg"]
++    directory = payload["entries"][0]
++    assert directory["kind"] == "directory"
++    file_entry = payload["entries"][2]
++    assert file_entry["kind"] == "file"
++    assert file_entry["size"] == len(b"# notes\n")
++    assert file_entry["modified"].endswith("+00:00")
++
++    nested = _payload(_listing(gateway, "path=sub"))
++    assert nested["path"] == "sub"
++    assert nested["parent"] == ""
++    assert [entry["name"] for entry in nested["entries"]] == ["inner.txt"]
++
++
++def test_listing_hides_dotfiles_until_toggled(tmp_path: Path) -> None:
++    gateway = _gateway(_workspace(tmp_path))
++    hidden_names = [entry["name"] for entry in _payload(_listing(gateway, ""))["entries"]]
++    assert ".secret" not in hidden_names
++    shown = _payload(_listing(gateway, "hidden=1"))
++    assert ".secret" in [entry["name"] for entry in shown["entries"]]
++
++
++def test_listing_caps_large_directories(tmp_path: Path) -> None:
++    workspace = tmp_path / "many"
++    workspace.mkdir()
++    for index in range(505):
++        (workspace / f"file-{index:04d}.txt").write_bytes(b"x")
++    payload = _payload(_listing(_gateway(workspace), ""))
++    assert len(payload["entries"]) == 500
++    assert payload["truncated"] is True
++
++
++@pytest.mark.parametrize("raw", [
++    "..",
++    "../outside",
++    "sub/../../outside",
++    "/etc/passwd",
++    "C:\\Windows",
++    "C:/Windows",
++    "\\\\server\\share",
++    "~",
++])
++def test_listing_rejects_paths_outside_the_workspace(tmp_path: Path, raw: str) -> None:
++    outside = tmp_path / "outside"
++    outside.mkdir()
++    (outside / "secret.txt").write_bytes(b"secret\n")
++    gateway = _gateway(_workspace(tmp_path))
++    response = _listing(gateway, f"path={quote(raw, safe='')}")
++    assert response.status_code == 403
++
++
++def test_listing_rejects_nul_bytes_and_missing_folders(tmp_path: Path) -> None:
++    gateway = _gateway(_workspace(tmp_path))
++    assert _listing(gateway, "path=sub%00x").status_code == 400
++    assert _listing(gateway, "path=missing").status_code == 404
++    assert _listing(gateway, "path=notes.md").status_code == 404
++
++
++def test_link_outside_the_root_is_neither_listed_nor_downloadable(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    outside = tmp_path / "outside"
++    outside.mkdir()
++    (outside / "secret.txt").write_bytes(b"secret\n")
++    _link_directory(workspace / "escape", outside)
++
++    gateway = _gateway(workspace)
++    names = [entry["name"] for entry in _payload(_listing(gateway, "hidden=1"))["entries"]]
++    assert "escape" not in names
++    assert _download(gateway, "path=escape/secret.txt").status_code == 403
++    assert _listing(gateway, "path=escape").status_code == 403
++
++    file_link = workspace / "escape.txt"
++    try:
++        file_link.symlink_to(outside / "secret.txt")
++    except (OSError, NotImplementedError):  # pragma: no cover - host without link support
++        return
++    names = [entry["name"] for entry in _payload(_listing(gateway, "hidden=1"))["entries"]]
++    assert "escape.txt" not in names
++    assert _download(gateway, "path=escape.txt").status_code == 403
++
++
++def test_links_inside_the_workspace_are_neither_listed_nor_downloadable(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    (workspace / "sub" / "target.txt").write_bytes(b"target\n")
++    _link_directory(workspace / "alias-dir", workspace / "sub")
++    file_link: Path | None = workspace / "alias.txt"
++    try:
++        file_link.symlink_to(workspace / "sub" / "target.txt")
++    except (OSError, NotImplementedError):  # pragma: no cover - host without link support
++        file_link = None
++    gateway = _gateway(workspace)
++
++    names = [entry["name"] for entry in _payload(_listing(gateway, "hidden=1"))["entries"]]
++    assert "alias-dir" not in names
++    assert _listing(gateway, "path=alias-dir").status_code == 403
++    assert _download(gateway, "path=alias-dir/target.txt").status_code == 403
++    if file_link is not None:
++        assert "alias.txt" not in names
++        assert _download(gateway, "path=alias.txt").status_code == 403
++    # The file itself is untouched and still served.
++    assert _download(gateway, "path=sub/target.txt").status_code == 200
++
++
++def test_listing_reports_uploads_unavailable_inside_hidden_folders(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    (workspace / ".git" / "hooks").mkdir(parents=True)
++    gateway = _gateway(workspace)
++
++    assert _payload(_listing(gateway, ""))["can_upload"] is True
++    assert _payload(_listing(gateway, "path=sub"))["can_upload"] is True
++    assert _payload(_listing(gateway, "path=.git"))["can_upload"] is False
++    assert _payload(_listing(gateway, "path=.git/hooks"))["can_upload"] is False
++
++
++def test_download_sends_attachment_headers(tmp_path: Path) -> None:
++    gateway = _gateway(_workspace(tmp_path))
++    assert _download(gateway, "path=notes.md", authorized=False).status_code == 401
++
++    response = _download(gateway, "path=notes.md")
++    assert response.status_code == 200
++    assert response.body == b"# notes\n"
++    assert response.headers["Content-Disposition"] == (
++        'attachment; filename="notes.md"; filename*=UTF-8\'\'notes.md'
++    )
++    assert response.headers["Content-Type"] == "application/octet-stream"
++    assert response.headers["X-Content-Type-Options"] == "nosniff"
++    assert response.headers["Cache-Control"] == "no-store"
++
++    # Bytes reach the browser exactly as stored, line endings included.
++    assert _download(gateway, "path=crlf.txt").body == b"first\r\nsecond\r\n"
++
++    for name in ("page.html", "shape.svg"):
++        markup = _download(gateway, f"path={name}")
++        assert markup.status_code == 200
++        assert markup.headers["Content-Disposition"].startswith("attachment;")
++        assert markup.headers["Content-Type"] == "application/octet-stream"
++
++    assert _download(gateway, "path=missing.txt").status_code == 404
++    assert _download(gateway, "path=sub").status_code == 404
++    assert _download(gateway, f"path={quote('../outside/secret.txt', safe='')}").status_code == 403
++
++
++def test_download_accepts_the_token_query_parameter(tmp_path: Path) -> None:
++    gateway = _gateway(_workspace(tmp_path))
++    response = _download(gateway, "path=notes.md&token=tok", authorized=False)
++    assert response.status_code == 200
++    assert response.body == b"# notes\n"
++    assert _download(gateway, "path=notes.md&token=wrong", authorized=False).status_code == 401
++
++
++def test_download_refuses_a_file_above_the_size_cap(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    with (workspace / "big.bin").open("wb") as handle:
++        handle.truncate(MAX_DOWNLOAD_BYTES + 1)
++    gateway = _gateway(workspace)
++
++    response = _download(gateway, "path=big.bin")
++    assert response.status_code == 413
++    assert b"download limit" in bytes(response.body)
++    assert _download(gateway, "path=notes.md").status_code == 200
++
++
++def test_download_refuses_a_folder_swapped_for_a_link_before_the_open(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    workspace = _workspace(tmp_path)
++    (workspace / "sub" / "deeper").mkdir()
++    (workspace / "sub" / "deeper" / "inner.txt").write_bytes(b"workspace copy\n")
++    outside = tmp_path / "outside"
++    (outside / "deeper").mkdir(parents=True)
++    (outside / "deeper" / "inner.txt").write_bytes(b"outside secret\n")
++    gateway = _gateway(workspace)
++    moved = _swap_directory_on_open(monkeypatch, workspace / "sub", outside)
++
++    response = _download(gateway, "path=sub/deeper/inner.txt")
++    assert response.status_code == 403
++    assert b"outside secret" not in bytes(response.body)
++    assert (moved / "deeper" / "inner.txt").read_bytes() == b"workspace copy\n"
++
++
++@pytest.mark.asyncio
++async def test_upload_stores_a_file_and_refuses_to_overwrite(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    gateway = _gateway(workspace)
++    client = await _upload_client(gateway)
++    try:
++        response = await client.post(
++            f"{_UPLOAD_PATH}?path=sub",
++            data=b"uploaded body",
++            headers={**_UPLOAD_HEADERS, "X-File-Name": "new.txt"},
++        )
++        assert response.status == 201
++        assert await response.json() == {"name": "new.txt", "path": "sub/new.txt", "size": 13}
++        assert (workspace / "sub" / "new.txt").read_bytes() == b"uploaded body"
++
++        conflict = await client.post(
++            f"{_UPLOAD_PATH}?path=sub",
++            data=b"second body",
++            headers={**_UPLOAD_HEADERS, "X-File-Name": "new.txt"},
++        )
++        assert conflict.status == 409
++        assert (await conflict.json())["error"] == "a file with this name already exists"
++        assert (workspace / "sub" / "new.txt").read_bytes() == b"uploaded body"
++    finally:
++        await client.close()
++
++
++@pytest.mark.asyncio
++async def test_upload_requires_authentication_and_a_known_session(tmp_path: Path) -> None:
++    gateway = _gateway(_workspace(tmp_path))
++    client = await _upload_client(gateway)
++    try:
++        anonymous = await client.post(
++            _UPLOAD_PATH, data=b"x", headers={"X-File-Name": "anon.txt"},
++        )
++        assert anonymous.status == 401
++        assert (await anonymous.json())["error"] == "unauthorized"
++        for path in (
++            "/api/sessions/telegram%3A1/files/upload",
++            f"/api/sessions/{quote(_KEY, safe='').replace('%3A', '%253A')}/files/upload",
++        ):
++            other = await client.post(
++                path, data=b"x", headers={**_UPLOAD_HEADERS, "X-File-Name": "anon.txt"},
++            )
++            assert other.status == 404, path
++            assert (await other.json())["error"] == "session not found"
++        assert not any(path.name == "anon.txt" for path in tmp_path.rglob("*"))
++    finally:
++        await client.close()
++
++
++@pytest.mark.asyncio
++async def test_upload_is_allowed_in_a_restricted_workspace(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    gateway = _gateway(workspace, restrict=True)
++    assert gateway.workspaces.scope_for_session_key(_KEY).restrict_to_workspace is True
++    client = await _upload_client(gateway)
++    try:
++        response = await client.post(
++            _UPLOAD_PATH, data=b"x",
++            headers={**_UPLOAD_HEADERS, "X-File-Name": "allowed.txt"},
++        )
++        assert response.status == 201
++        assert (workspace / "allowed.txt").read_bytes() == b"x"
++    finally:
++        await client.close()
++
++
++@pytest.mark.asyncio
++async def test_upload_refuses_hidden_folders(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    (workspace / ".git" / "hooks").mkdir(parents=True)
++    _link_directory(workspace / "alias", workspace / ".git" / "hooks")
++    gateway = _gateway(workspace)
++    client = await _upload_client(gateway)
++    try:
++        for directory in (".git", ".git/hooks", "alias"):
++            response = await client.post(
++                f"{_UPLOAD_PATH}?path={quote(directory, safe='')}",
++                data=b"x",
++                headers={**_UPLOAD_HEADERS, "X-File-Name": "pre-commit"},
++            )
++            assert response.status == 403, directory
++            assert (await response.json())["error"] == (
++                "uploads into hidden folders are not allowed"
++            )
++        assert not list((workspace / ".git").rglob("pre-commit"))
++
++        visible = await client.post(
++            f"{_UPLOAD_PATH}?path=sub",
++            data=b"x",
++            headers={**_UPLOAD_HEADERS, "X-File-Name": "visible.txt"},
++        )
++        assert visible.status == 201
++    finally:
++        await client.close()
++
++
++@pytest.mark.asyncio
++async def test_upload_rejects_unsafe_names_and_directories(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    outside = tmp_path / "outside"
++    outside.mkdir()
++    gateway = _gateway(workspace)
++    client = await _upload_client(gateway)
++    try:
++        for name, directory, status in (
++            ("..", "", 400),
++            ("plain.txt", "../outside", 403),
++            ("plain.txt", "missing", 404),
++            # A drive prefix is refused, never stripped into another file name.
++            ("C:x", "", 400),
++            ("C:NUL", "", 400),
++        ):
++            response = await client.post(
++                f"{_UPLOAD_PATH}?path={quote(directory, safe='')}",
++                data=b"x",
++                headers={**_UPLOAD_HEADERS, "X-File-Name": name},
++            )
++            assert response.status == status, (name, directory)
++        assert not (outside / "plain.txt").exists()
++
++        # A name carrying path separators is reduced to its last component.
++        for name, stored in (("../escape.txt", "escape.txt"), ("nested/child.txt", "child.txt")):
++            response = await client.post(
++                _UPLOAD_PATH, data=b"x",
++                headers={**_UPLOAD_HEADERS, "X-File-Name": name},
++            )
++            assert response.status == 201, name
++            assert (await response.json())["name"] == stored
++            assert (workspace / stored).read_bytes() == b"x"
++        assert not (tmp_path / "escape.txt").exists()
++    finally:
++        await client.close()
++
++
++@pytest.mark.asyncio
++async def test_upload_rejects_an_oversized_body(tmp_path: Path) -> None:
++    gateway = _gateway(_workspace(tmp_path))
++    client = await _upload_client(gateway)
++    try:
++        response = await client.post(
++            _UPLOAD_PATH,
++            data=b"x" * (gateway.files.limits.max_file_bytes + 1),
++            headers={**_UPLOAD_HEADERS, "X-File-Name": "big.bin"},
++        )
++        assert response.status == 413
++    finally:
++        await client.close()
++
++
++@pytest.mark.asyncio
++async def test_upload_accepts_expect_100_continue(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    gateway = _gateway(workspace)
++    client = await _upload_client(gateway)
++    try:
++        response = await client.post(
++            _UPLOAD_PATH,
++            data=b"continued body",
++            headers={
++                **_UPLOAD_HEADERS,
++                "X-File-Name": "expect.txt",
++                "Expect": "100-continue",
++            },
++        )
++        assert response.status == 201
++        assert (workspace / "expect.txt").read_bytes() == b"continued body"
++    finally:
++        await client.close()
++
++
++@pytest.mark.asyncio
++async def test_upload_refuses_a_folder_swapped_for_a_link_before_the_open(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    workspace = _workspace(tmp_path)
++    (workspace / "sub" / "deeper").mkdir()
++    outside = tmp_path / "outside"
++    (outside / "deeper").mkdir(parents=True)
++    gateway = _gateway(workspace)
++    client = await _upload_client(gateway)
++    try:
++        moved = _swap_directory_on_open(monkeypatch, workspace / "sub", outside)
++        response = await client.post(
++            f"{_UPLOAD_PATH}?path=sub/deeper",
++            data=b"planted",
++            headers={**_UPLOAD_HEADERS, "X-File-Name": "hook.txt"},
++        )
++        assert response.status == 403
++        assert not (outside / "deeper" / "hook.txt").exists()
++        assert not (moved / "deeper" / "hook.txt").exists()
++    finally:
++        await client.close()
++
++
++@pytest.mark.asyncio
++async def test_upload_refuses_a_folder_swapped_for_a_hidden_link_before_the_open(
++    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    workspace = _workspace(tmp_path)
++    (workspace / ".git" / "hooks" / "deeper").mkdir(parents=True)
++    (workspace / "sub" / "deeper").mkdir()
++    gateway = _gateway(workspace)
++    client = await _upload_client(gateway)
++    try:
++        moved = _swap_directory_on_open(monkeypatch, workspace / "sub", workspace / ".git" / "hooks")
++        response = await client.post(
++            f"{_UPLOAD_PATH}?path=sub/deeper",
++            data=b"planted",
++            headers={**_UPLOAD_HEADERS, "X-File-Name": "pre-commit"},
++        )
++        assert response.status == 403
++        assert (await response.json())["error"] == "uploads into hidden folders are not allowed"
++        assert not (workspace / ".git" / "hooks" / "deeper" / "pre-commit").exists()
++        assert not (moved / "deeper" / "pre-commit").exists()
++    finally:
++        await client.close()
++
++
++def test_search_walks_subfolders_and_reports_workspace_paths(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    (workspace / "sub" / "deeper").mkdir()
++    (workspace / "sub" / "deeper" / "inner-notes.txt").write_bytes(b"deep\n")
++    gateway = _gateway(workspace)
++
++    assert _search(gateway, "q=inner", authorized=False).status_code == 401
++
++    response = _search(gateway, "q=INNER")
++    assert response.status_code == 200
++    assert response.headers["Cache-Control"] == "no-store"
++    payload = _payload(response)
++    assert payload["path"] == ""
++    assert payload["query"] == "INNER"
++    assert payload["truncated"] is False
++    assert [entry["path"] for entry in payload["entries"]] == ["sub/deeper/inner-notes.txt", "sub/inner.txt"]
++    match = payload["entries"][0]
++    assert match["name"] == "inner-notes.txt"
++    assert match["kind"] == "file"
++    assert match["size"] == len(b"deep\n")
++    assert match["modified"].endswith("+00:00")
++
++    # The search starts at the folder that is open, never above it.
++    scoped = _payload(_search(gateway, "q=inner&path=sub"))
++    assert scoped["path"] == "sub"
++    assert [entry["path"] for entry in scoped["entries"]] == ["sub/deeper/inner-notes.txt", "sub/inner.txt"]
++
++    # A folder name matches too, so a result can be opened in the panel.
++    folders = _payload(_search(gateway, "q=sub"))
++    assert [(entry["path"], entry["kind"]) for entry in folders["entries"]] == [("sub", "directory")]
++
++    assert _search(gateway, "q=").status_code == 400
++    assert _search(gateway, "").status_code == 400
++    assert _search(gateway, f"q={'x' * 201}").status_code == 400
++    assert _search(gateway, "q=inner&path=missing").status_code == 404
++    assert _search(gateway, "q=inner&path=notes.md").status_code == 404
++
++
++@pytest.mark.parametrize("raw", ["..", "../outside", "sub/../../outside", "/etc", "C:\\Windows", "~"])
++def test_search_rejects_paths_outside_the_workspace(tmp_path: Path, raw: str) -> None:
++    outside = tmp_path / "outside"
++    outside.mkdir()
++    (outside / "secret.txt").write_bytes(b"secret\n")
++    gateway = _gateway(_workspace(tmp_path))
++    response = _search(gateway, f"q=secret&path={quote(raw, safe='')}")
++    assert response.status_code == 403
++
++
++def test_search_never_crosses_a_link_out_of_the_workspace(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    outside = tmp_path / "outside"
++    outside.mkdir()
++    (outside / "leaked.txt").write_bytes(b"leaked\n")
++    _link_directory(workspace / "escape", outside)
++    _link_directory(workspace / "sub" / "alias", outside)
++    gateway = _gateway(workspace)
++
++    payload = _payload(_search(gateway, "q=leaked&hidden=1"))
++    assert payload["entries"] == []
++    assert _search(gateway, "q=leaked&path=escape").status_code == 403
++
++
++def test_search_skips_links_inside_the_workspace(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    (workspace / "sub" / "target.txt").write_bytes(b"target\n")
++    _link_directory(workspace / "alias-dir", workspace / "sub")
++    gateway = _gateway(workspace)
++
++    payload = _payload(_search(gateway, "q=target&hidden=1"))
++    assert [entry["path"] for entry in payload["entries"]] == ["sub/target.txt"]
++    assert "alias-dir" not in [entry["path"] for entry in payload["entries"]]
++
++
++def test_search_hides_dotfiles_until_toggled(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    (workspace / ".git" / "hooks").mkdir(parents=True)
++    (workspace / ".git" / "hooks" / "notes-hook").write_bytes(b"hook\n")
++    (workspace / "sub" / ".inner-notes").write_bytes(b"hidden\n")
++    gateway = _gateway(workspace)
++
++    visible = _payload(_search(gateway, "q=notes"))
++    assert [entry["path"] for entry in visible["entries"]] == ["notes.md"]
++
++    shown = _payload(_search(gateway, "q=notes&hidden=1"))
++    assert [entry["path"] for entry in shown["entries"]] == [
++        ".git/hooks/notes-hook", "notes.md", "sub/.inner-notes",
++    ]
++
++
++def test_search_caps_matches_and_reports_truncation(tmp_path: Path) -> None:
++    workspace = tmp_path / "many"
++    (workspace / "deep").mkdir(parents=True)
++    for index in range(MAX_SEARCH_RESULTS + 25):
++        (workspace / "deep" / f"match-{index:04d}.txt").write_bytes(b"x")
++    gateway = _gateway(workspace)
++
++    payload = _payload(_search(gateway, "q=match"))
++    assert len(payload["entries"]) == MAX_SEARCH_RESULTS
++    assert payload["truncated"] is True
++    assert payload["scanned"] <= 20_000
++
++    nothing = _payload(_search(gateway, "q=absent"))
++    assert nothing["entries"] == []
++    assert nothing["truncated"] is False
++
++
++def test_search_stops_walking_at_the_scanned_entry_cap(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    for index in range(40):
++        (workspace / f"filler-{index:03d}.txt").write_bytes(b"x")
++    scope = _gateway(workspace).workspaces.scope_for_session_key(_KEY)
++
++    payload = workspace_files_search("", scope=scope, query="inner", max_scanned=10)
++    assert payload["scanned"] == 10
++    assert payload["truncated"] is True
++    assert payload["entries"] == []
++
++
++@pytest.mark.skipif(os.name != "nt", reason="device names and streams are Windows-only")
++@pytest.mark.asyncio
++async def test_windows_device_names_and_streams_are_refused(tmp_path: Path) -> None:
++    workspace = _workspace(tmp_path)
++    gateway = _gateway(workspace)
++    client = await _upload_client(gateway)
++    try:
++        for name in ("NUL", "con", "aux.js", "COM1.txt", "lpt9", "prn.tar.gz"):
++            response = await client.post(
++                _UPLOAD_PATH, data=b"x", headers={**_UPLOAD_HEADERS, "X-File-Name": name},
++            )
++            assert response.status == 400, name
++            assert (await response.json())["error"] == "invalid file name"
++        assert not any(path.name.lower() == "aux.js" for path in workspace.rglob("*"))
++
++        assert _listing(gateway, "path=notes.md%3Ahidden").status_code == 400
++        assert _listing(gateway, "path=sub%3Astream").status_code == 400
++        assert _download(gateway, "path=notes.md%3Ahidden").status_code == 400
++    finally:
++        await client.close()
+diff --git a/nanobot/webui/gateway_services.py b/nanobot/webui/gateway_services.py
+index cf86bf3b0..001c6f24c 100644
+--- a/nanobot/webui/gateway_services.py
++++ b/nanobot/webui/gateway_services.py
+@@ -24,6 +24,7 @@ from nanobot.webui.session_search import SESSION_SEARCH_PATH, SessionSearchHTTP
+ from nanobot.webui.settings_services import WebUISettingsServices
+ from nanobot.webui.temporary_chats import WebUITemporaryChats
+ from nanobot.webui.transcript import WebUITranscriptRecorder
++from nanobot.webui.workspace_files_http import WorkspaceFilesHTTP
+ from nanobot.webui.workspaces import WebUIWorkspaceController
+ from nanobot.webui.ws_http import GatewayHTTPHandler
+ 
+@@ -53,6 +54,7 @@ class GatewayServices:
+     tokens: GatewayTokenStore
+     media: WebUIMediaGateway
+     uploads: AttachmentHTTP
++    files: WorkspaceFilesHTTP
+     link_previews: LinkPreviewHTTP
+     session_search: SessionSearchHTTP
+     ingress: WebUIIngressPolicy
+@@ -67,6 +69,8 @@ class GatewayServices:
+     enqueue_if_idle: EnqueueIfIdle | None = None
+ 
+     async def handle_body_request(self, request: web.BaseRequest) -> web.StreamResponse:
++        if self.files.matches(request):
++            return await self.files.handle(request)
+         if request.raw_path == SESSION_SEARCH_PATH:
+             return await self.session_search.handle(request)
+         if request.raw_path == LINK_PREVIEW_PATH:
+@@ -196,6 +200,7 @@ def build_gateway_services(
+         tokens=tokens,
+         media=media,
+         uploads=uploads,
++        files=WorkspaceFilesHTTP(tokens, config, workspaces, ingress.attachments),
+         link_previews=LinkPreviewHTTP(tokens, config, resolve_link_preview_proxy),
+         session_search=SessionSearchHTTP(tokens, config, session_manager),
+         ingress=ingress,
+diff --git a/nanobot/webui/workspace_files.py b/nanobot/webui/workspace_files.py
+new file mode 100644
+index 000000000..5ec548a1d
+--- /dev/null
++++ b/nanobot/webui/workspace_files.py
+@@ -0,0 +1,497 @@
++from __future__ import annotations
++
++import asyncio
++import heapq
++import ntpath
++import os
++import re
++import stat
++from collections.abc import AsyncIterable
++from datetime import datetime, timezone
++from pathlib import Path
++from typing import Any, TypedDict
++from urllib.parse import quote
++
++from nanobot.security.workspace_access import WorkspaceScope
++from nanobot.security.workspace_policy import WorkspaceBoundaryError, resolve_allowed_path
++
++MAX_LISTED_ENTRIES = 500
++MAX_PATH_LENGTH = 4096
++# A recursive name search answers one folder tree, so both the matches and the
++# entries walked to find them are bounded.
++MAX_SEARCH_RESULTS = 200
++MAX_SEARCH_SCANNED = 20_000
++MAX_SEARCH_TERM_LENGTH = 200
++# The WebUI HTTP layer answers a download with one in-memory body, so the size
++# of a served file is capped here instead of streaming it.
++MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
++_SEPARATORS_RE = re.compile(r"[\\/]+")
++_UNSAFE_DOWNLOAD_NAME_RE = re.compile(r'[^\x20-\x7e]|["\\]')
++_WINDOWS_RESERVED_NAMES = frozenset({
++    "CON", "PRN", "AUX", "NUL",
++    *(f"COM{index}" for index in range(1, 10)),
++    *(f"LPT{index}" for index in range(1, 10)),
++})
++
++
++class WorkspaceFilesError(ValueError):
++    """Raised when a workspace file request cannot be served safely."""
++
++    def __init__(self, status: int, message: str) -> None:
++        super().__init__(message)
++        self.status = status
++        self.message = message
++
++
++class WorkspaceFileEntry(TypedDict):
++    name: str
++    kind: str
++    size: int
++    modified: str
++
++
++class WorkspaceFileMatch(TypedDict):
++    path: str
++    name: str
++    kind: str
++    size: int
++    modified: str
++
++
++def workspace_root(scope: WorkspaceScope) -> Path:
++    """Return the resolved root every file request is confined to."""
++    return Path(scope.project_path).expanduser().resolve(strict=False)
++
++
++def _is_absolute_request(value: str) -> bool:
++    return value.startswith(("/", "\\", "~")) or bool(ntpath.splitdrive(value)[0])
++
++
++def _resolve_within_root(
++    raw_path: str | None,
++    root: Path,
++    *,
++    strict: bool,
++    forbid_links: bool = False,
++) -> Path:
++    value = (raw_path or "").strip()
++    if "\0" in value:
++        raise WorkspaceFilesError(400, "path contains invalid characters")
++    if len(value) > MAX_PATH_LENGTH:
++        raise WorkspaceFilesError(400, "path is too long")
++    if _is_absolute_request(value):
++        raise WorkspaceFilesError(403, "path is outside the current workspace")
++    segments = [part for part in _SEPARATORS_RE.split(value) if part not in ("", ".")]
++    if any(part == ".." for part in segments):
++        raise WorkspaceFilesError(403, "path is outside the current workspace")
++    # On Windows a colon addresses an alternate data stream, which no listing shows.
++    if os.name == "nt" and any(":" in part for part in segments):
++        raise WorkspaceFilesError(400, "path contains invalid characters")
++    candidate = root.joinpath(*segments) if segments else root
++    if forbid_links:
++        _refuse_link_components(candidate, root)
++    try:
++        return resolve_allowed_path(candidate, workspace=root, allowed_root=root, strict=strict)
++    except FileNotFoundError as exc:
++        raise WorkspaceFilesError(404, "path not found") from exc
++    except WorkspaceBoundaryError as exc:
++        raise WorkspaceFilesError(403, "path is outside the current workspace") from exc
++    except PermissionError as exc:
++        raise WorkspaceFilesError(403, "path is not accessible") from exc
++    except OSError as exc:
++        raise WorkspaceFilesError(400, "invalid path") from exc
++
++
++def _is_inside(path: str | Path, root: Path) -> bool:
++    """Compare fully resolved paths so links and junctions cannot escape."""
++    try:
++        Path(os.path.realpath(path)).relative_to(root)
++    except (OSError, ValueError):
++        return False
++    return True
++
++
++def _open_in_directory(directory: Path, name: str, flags: int, mode: int = 0o777) -> int:
++    """Open *name* inside *directory* without following a link in that component."""
++    if os.name == "posix":
++        directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
++        try:
++            return os.open(name, flags | os.O_NOFOLLOW, mode, dir_fd=directory_fd)
++        finally:
++            os.close(directory_fd)
++    # Windows has no O_NOFOLLOW and no dir_fd; _opened_inside_root is the guard.
++    return os.open(directory / name, flags, mode)
++
++
++def _is_link(info: os.stat_result) -> bool:
++    """Report a symbolic link or a Windows junction without following it."""
++    if stat.S_ISLNK(info.st_mode):
++        return True
++    # A junction is a directory reparse point, so its mode carries no S_IFLNK.
++    return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
++
++
++def _refuse_link_components(candidate: Path, root: Path) -> None:
++    """Refuse a request whose path runs through a symbolic link or a junction."""
++    try:
++        parts = candidate.relative_to(root).parts
++    except ValueError:
++        return
++    current = root
++    for part in parts:
++        current = current / part
++        try:
++            info = os.lstat(current)
++        except OSError:
++            return
++        if _is_link(info):
++            raise WorkspaceFilesError(403, "symbolic links are not supported")
++
++
++def _opened_real_path(fd: int, path: Path, root: Path) -> str | None:
++    """Return the real path behind an opened handle when it is still inside *root*.
++
++    The real path is captured first and stat'ed second, so a link that was in
++    place while the handle was opened cannot be hidden by restoring it: an
++    outside handle either matches an outside real path or fails to stat.
++    """
++    try:
++        real = os.path.realpath(path)
++        opened = os.fstat(fd)
++        expected = os.stat(real)
++    except OSError:
++        return None
++    if (opened.st_dev, opened.st_ino) != (expected.st_dev, expected.st_ino):
++        return None
++    if not _is_inside(real, root):
++        return None
++    return real
++
++
++def _is_hidden(entry: os.DirEntry[str]) -> bool:
++    if entry.name.startswith("."):
++        return True
++    try:
++        info = entry.stat(follow_symlinks=False)
++    except OSError:
++        return False
++    if os.name == "nt":
++        return bool(info.st_file_attributes & stat.FILE_ATTRIBUTE_HIDDEN)
++    return bool(getattr(info, "st_flags", 0) & stat.UF_HIDDEN)
++
++
++def _relative_posix(path: Path, root: Path) -> str:
++    if path == root:
++        return ""
++    try:
++        return path.relative_to(root).as_posix()
++    except ValueError:
++        return ""
++
++
++def _has_hidden_segment(directory: Path, root: Path) -> bool:
++    relative = _relative_posix(directory, root)
++    return any(part.startswith(".") for part in relative.split("/") if part)
++
++
++def workspace_files_listing(
++    raw_path: str | None,
++    *,
++    scope: WorkspaceScope,
++    show_hidden: bool = False,
++    limit: int = MAX_LISTED_ENTRIES,
++) -> dict[str, Any]:
++    """List one directory of the workspace root with a bounded entry count."""
++    root = workspace_root(scope)
++    directory = _resolve_within_root(raw_path, root, strict=True, forbid_links=True)
++    if not directory.is_dir():
++        raise WorkspaceFilesError(404, "directory not found")
++
++    def entries() -> Any:
++        with os.scandir(directory) as scanned:
++            for entry in scanned:
++                try:
++                    if not show_hidden and _is_hidden(entry):
++                        continue
++                    info = entry.stat(follow_symlinks=False)
++                    # Links and junctions behave the same on every platform:
++                    # they are never listed, as files or as folders.
++                    if _is_link(info):
++                        continue
++                    # A path that still resolves outside the root is never listed.
++                    if not _is_inside(entry.path, root):
++                        continue
++                except OSError:
++                    continue
++                if stat.S_ISDIR(info.st_mode):
++                    kind = "directory"
++                elif stat.S_ISREG(info.st_mode):
++                    kind = "file"
++                else:
++                    continue
++                yield {
++                    "name": entry.name,
++                    "kind": kind,
++                    "size": info.st_size,
++                    "modified": datetime.fromtimestamp(info.st_mtime, tz=timezone.utc).isoformat(),
++                }
++
++    def sort_key(entry: WorkspaceFileEntry) -> tuple[bool, str]:
++        return entry["kind"] != "directory", entry["name"].casefold()
++
++    ordered = heapq.nsmallest(limit + 1, entries(), key=sort_key)
++    relative = _relative_posix(directory, root)
++    parent = _relative_posix(directory.parent, root) if directory != root else None
++    return {
++        "path": relative,
++        "parent": parent,
++        "entries": ordered[:limit],
++        "truncated": len(ordered) > limit,
++        "can_upload": not _has_hidden_segment(directory, root),
++    }
++
++
++def workspace_files_search(
++    raw_path: str | None,
++    *,
++    scope: WorkspaceScope,
++    query: str,
++    show_hidden: bool = False,
++    limit: int = MAX_SEARCH_RESULTS,
++    max_scanned: int = MAX_SEARCH_SCANNED,
++) -> dict[str, Any]:
++    """Search entry names under one folder of the workspace root, recursively.
++
++    The walk never leaves the root, never follows a link or junction, and
++    skips hidden entries unless the caller asks for them. It stops at the first
++    of the two caps and reports that the answer is incomplete.
++    """
++    root = workspace_root(scope)
++    directory = _resolve_within_root(raw_path, root, strict=True, forbid_links=True)
++    if not directory.is_dir():
++        raise WorkspaceFilesError(404, "directory not found")
++    term = (query or "").strip().casefold()
++    if not term:
++        raise WorkspaceFilesError(400, "a search term is required")
++    if len(term) > MAX_SEARCH_TERM_LENGTH:
++        raise WorkspaceFilesError(400, "search term is too long")
++
++    matches: list[WorkspaceFileMatch] = []
++    scanned = 0
++    truncated = False
++    pending = [directory]
++    while pending and not truncated:
++        current = pending.pop()
++        # A folder swapped for a link after it was queued is never walked.
++        if not _is_inside(current, root):
++            continue
++        try:
++            with os.scandir(current) as scanned_entries:
++                entries = list(scanned_entries)
++        except OSError:
++            continue
++        for entry in entries:
++            if scanned >= max_scanned:
++                truncated = True
++                break
++            scanned += 1
++            try:
++                if not show_hidden and _is_hidden(entry):
++                    continue
++                info = entry.stat(follow_symlinks=False)
++                # Links and junctions are neither matched nor descended into.
++                if _is_link(info) or not _is_inside(entry.path, root):
++                    continue
++            except OSError:
++                continue
++            if stat.S_ISDIR(info.st_mode):
++                pending.append(Path(entry.path))
++            elif not stat.S_ISREG(info.st_mode):
++                continue
++            if term not in entry.name.casefold():
++                continue
++            matches.append({
++                "path": _relative_posix(Path(entry.path), root),
++                "name": entry.name,
++                "kind": "directory" if stat.S_ISDIR(info.st_mode) else "file",
++                "size": info.st_size,
++                "modified": datetime.fromtimestamp(info.st_mtime, tz=timezone.utc).isoformat(),
++            })
++            if len(matches) >= limit:
++                truncated = True
++                break
++
++    matches.sort(key=lambda match: (match["kind"] != "directory", match["path"].casefold()))
++    return {
++        "path": _relative_posix(directory, root),
++        "query": (query or "").strip(),
++        "entries": matches,
++        "truncated": truncated,
++        "scanned": scanned,
++    }
++
++
++def attachment_disposition(name: str) -> str:
++    """Build a download header that never lets a browser render the body."""
++    fallback = _UNSAFE_DOWNLOAD_NAME_RE.sub("_", name) or "download"
++    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(name, safe='')}"
++
++
++def read_workspace_file(
++    raw_path: str | None,
++    *,
++    scope: WorkspaceScope,
++    max_bytes: int = MAX_DOWNLOAD_BYTES,
++) -> tuple[str, bytes]:
++    """Return the file name and bytes for a download inside the workspace root."""
++    root = workspace_root(scope)
++    resolved = _resolve_within_root(raw_path, root, strict=True, forbid_links=True)
++    if resolved.is_dir():
++        raise WorkspaceFilesError(404, "file not found")
++    try:
++        fd = _open_in_directory(
++            resolved.parent,
++            resolved.name,
++            os.O_RDONLY | getattr(os, "O_BINARY", 0),
++        )
++    except FileNotFoundError as exc:
++        raise WorkspaceFilesError(404, "file not found") from exc
++    except PermissionError as exc:
++        raise WorkspaceFilesError(403, "file is not readable") from exc
++    except OSError as exc:
++        raise WorkspaceFilesError(404, "file is unavailable") from exc
++    try:
++        # The handle is fixed now, so a link swapped in after the check cannot
++        # change what is read: it can only make the request fail here.
++        real = _opened_real_path(fd, resolved, root)
++        if real is None or os.path.normcase(real) != os.path.normcase(os.fspath(resolved)):
++            raise WorkspaceFilesError(403, "path is outside the current workspace")
++        info = os.fstat(fd)
++        if not stat.S_ISREG(info.st_mode):
++            raise WorkspaceFilesError(404, "file not found")
++        if info.st_size > max_bytes:
++            raise WorkspaceFilesError(413, f"file exceeds the {max_bytes:,} byte download limit")
++        with os.fdopen(fd, "rb", closefd=False) as handle:
++            body = handle.read(max_bytes + 1)
++        if len(body) > max_bytes:
++            raise WorkspaceFilesError(413, f"file exceeds the {max_bytes:,} byte download limit")
++    finally:
++        os.close(fd)
++    return resolved.name, body
++
++
++def sanitize_upload_name(raw_name: str | None) -> str:
++    """Reduce a client file name to a single safe path component."""
++    name = (raw_name or "").strip()
++    name = _SEPARATORS_RE.split(name)[-1] if name else ""
++    # A drive prefix is refused, not stripped: stripping it would store the file
++    # under a name the client never asked for and hide device names such as C:NUL.
++    if ntpath.splitdrive(name)[0]:
++        raise WorkspaceFilesError(400, "invalid file name")
++    if (
++        not name
++        or name in {".", ".."}
++        or "\0" in name
++        or name != name.strip(". ")
++        or any(character in name for character in '<>:"|?*')
++    ):
++        raise WorkspaceFilesError(400, "invalid file name")
++    # Win32 matches a device name before the first dot, so aux.js is AUX too.
++    if os.name == "nt" and name.partition(".")[0].upper() in _WINDOWS_RESERVED_NAMES:
++        raise WorkspaceFilesError(400, "invalid file name")
++    return name
++
++
++def resolve_upload_target(
++    raw_directory: str | None,
++    raw_name: str | None,
++    *,
++    scope: WorkspaceScope,
++) -> Path:
++    """Resolve a new file path inside the workspace, refusing any existing target."""
++    root = workspace_root(scope)
++    directory = _resolve_within_root(raw_directory, root, strict=True)
++    if not directory.is_dir():
++        raise WorkspaceFilesError(404, "directory not found")
++    if _has_hidden_segment(directory, root):
++        raise WorkspaceFilesError(403, "uploads into hidden folders are not allowed")
++    name = sanitize_upload_name(raw_name)
++    target = directory / name
++    if not _is_inside(target.parent, root):
++        raise WorkspaceFilesError(403, "path is outside the current workspace")
++    if os.path.lexists(target):
++        raise WorkspaceFilesError(409, "a file with this name already exists")
++    return target
++
++
++def _open_new_upload_file(
++    directory: str | None,
++    name: str | None,
++    *,
++    scope: WorkspaceScope,
++) -> tuple[Path, int]:
++    """Create the upload target and confirm the handle is still inside the root."""
++    root = workspace_root(scope)
++    target = resolve_upload_target(directory, name, scope=scope)
++    flags = (
++        os.O_WRONLY
++        | os.O_CREAT
++        | os.O_EXCL
++        | getattr(os, "O_NOFOLLOW", 0)
++        | getattr(os, "O_BINARY", 0)
++    )
++    try:
++        fd = _open_in_directory(target.parent, target.name, flags, 0o644)
++    except FileExistsError as exc:
++        raise WorkspaceFilesError(409, "a file with this name already exists") from exc
++    except PermissionError as exc:
++        raise WorkspaceFilesError(403, "folder is not writable") from exc
++    except OSError as exc:
++        raise WorkspaceFilesError(400, "upload target is unavailable") from exc
++    real = _opened_real_path(fd, target, root)
++    if real is None or _has_hidden_segment(Path(real).parent, root):
++        os.close(fd)
++        # The verified real path names the file that was just created.
++        (Path(real) if real is not None else target).unlink(missing_ok=True)
++        raise WorkspaceFilesError(
++            403,
++            "uploads into hidden folders are not allowed"
++            if real is not None
++            else "path is outside the current workspace",
++        )
++    return target, fd
++
++
++async def store_workspace_upload(
++    chunks: AsyncIterable[bytes],
++    *,
++    scope: WorkspaceScope,
++    directory: str | None,
++    name: str | None,
++    size: int,
++    max_bytes: int,
++) -> dict[str, Any]:
++    """Write one streamed upload without ever overwriting or following a link."""
++    if size <= 0:
++        raise WorkspaceFilesError(400, "empty files cannot be uploaded")
++    if size > max_bytes:
++        raise WorkspaceFilesError(413, f"file exceeds the {max_bytes:,} byte upload limit")
++    root = workspace_root(scope)
++    target, fd = await asyncio.to_thread(_open_new_upload_file, directory, name, scope=scope)
++    stored = False
++    try:
++        with os.fdopen(fd, "wb") as output:
++            received = 0
++            async for chunk in chunks:
++                received += len(chunk)
++                if received > size:
++                    raise WorkspaceFilesError(400, "upload exceeds the declared size")
++                await asyncio.to_thread(output.write, chunk)
++            if received != size:
++                raise WorkspaceFilesError(400, "incomplete upload body")
++            await asyncio.to_thread(output.flush)
++        stored = True
++    finally:
++        if not stored:
++            await asyncio.to_thread(target.unlink, missing_ok=True)
++    return {"name": target.name, "path": _relative_posix(target, root), "size": size}
+diff --git a/nanobot/webui/workspace_files_http.py b/nanobot/webui/workspace_files_http.py
+new file mode 100644
+index 000000000..af0c4f2f0
+--- /dev/null
++++ b/nanobot/webui/workspace_files_http.py
+@@ -0,0 +1,97 @@
++"""Body-capable upload into one chat's workspace scope.
++
++The WebSocket listener routes POST /api/sessions/<key>/files/upload here, so
++the same authenticated WebUI client that reads the file routes can add a file.
++"""
++
++from __future__ import annotations
++
++import asyncio
++import re
++from collections.abc import AsyncIterator
++from typing import TYPE_CHECKING
++from urllib.parse import unquote
++
++from aiohttp import web
++
++from nanobot.channels.websocket.attachment_policy import AttachmentIngressLimits
++from nanobot.webui.http_utils import bearer_token, trusted_proxy_peer
++from nanobot.webui.session_identity import is_webui_session_key
++from nanobot.webui.workspace_files import WorkspaceFilesError, store_workspace_upload
++
++if TYPE_CHECKING:
++    from nanobot.channels.websocket.runtime import WebSocketConfig
++    from nanobot.webui.gateway_tokens import GatewayTokenStore
++    from nanobot.webui.workspaces import WebUIWorkspaceController
++
++UPLOAD_PATH_RE = re.compile(r"^/api/sessions/([^/]+)/files/upload$")
++FILE_NAME_HEADER = "X-File-Name"
++_CHUNK_BYTES = 64 * 1024
++
++
++class WorkspaceFilesHTTP:
++    """Stream one declared-length body into the workspace without overwriting."""
++
++    def __init__(
++        self,
++        tokens: GatewayTokenStore,
++        config: WebSocketConfig,
++        workspaces: WebUIWorkspaceController,
++        limits: AttachmentIngressLimits,
++    ) -> None:
++        self.tokens = tokens
++        self.config = config
++        self.workspaces = workspaces
++        self.limits = limits
++
++    def matches(self, request: web.BaseRequest) -> bool:
++        return request.method == "POST" and UPLOAD_PATH_RE.match(request.path) is not None
++
++    async def handle(self, request: web.BaseRequest) -> web.StreamResponse:
++        response = await self._handle(request)
++        response.headers["Cache-Control"] = "no-store"
++        # A POST connection cannot switch to the GET/WebSocket parser afterwards.
++        response.force_close()
++        return response
++
++    async def _handle(self, request: web.BaseRequest) -> web.StreamResponse:
++        match = UPLOAD_PATH_RE.match(request.path)
++        if match is None:
++            return web.json_response({"error": "not found"}, status=404)
++        if not (self.tokens.valid_api_token(bearer_token(request.headers))
++                or trusted_proxy_peer(request.remote, request.headers, self.config)):
++            return web.json_response({"error": "unauthorized"}, status=401)
++        # aiohttp has already percent-decoded request.path, exactly once.
++        session_key = match.group(1)
++        if not is_webui_session_key(session_key):
++            return web.json_response({"error": "session not found"}, status=404)
++        if request.headers.get("Content-Encoding") or request.headers.get("Transfer-Encoding"):
++            return web.json_response({"error": "unsupported framing"}, status=400)
++        if request.headers.get("Expect", "").lower() not in {"", "100-continue"}:
++            return web.json_response({"error": "unsupported expectation"}, status=417)
++        size = request.content_length
++        if size is None or size <= 0:
++            return web.json_response({"error": "a content length is required"}, status=400)
++
++        async def body() -> AsyncIterator[bytes]:
++            # aiohttp answers Expect: 100-continue itself when the body is read.
++            async for chunk in request.content.iter_chunked(_CHUNK_BYTES):
++                yield chunk
++
++        try:
++            scope = await asyncio.to_thread(self.workspaces.scope_for_session_key, session_key)
++            stored = await store_workspace_upload(
++                body(),
++                scope=scope,
++                directory=request.query.get("path", ""),
++                name=unquote(request.headers.get(FILE_NAME_HEADER, "")),
++                size=size,
++                max_bytes=self.limits.max_file_bytes,
++            )
++        except WorkspaceFilesError as exc:
++            return web.json_response({"error": exc.message}, status=exc.status)
++        except TimeoutError:
++            return web.json_response({"error": "upload timed out"}, status=400)
++        except OSError:
++            return web.json_response({"error": "upload failed"}, status=500)
++        return web.json_response(stored, status=201)
+diff --git a/nanobot/webui/ws_http.py b/nanobot/webui/ws_http.py
+index b21655da2..140bf7cfc 100644
+--- a/nanobot/webui/ws_http.py
++++ b/nanobot/webui/ws_http.py
+@@ -153,6 +153,13 @@ from nanobot.webui.transcript import (
+     webui_transcript_revision,
+ )
+ from nanobot.webui.workspace_browser import browse_workspace_directories, workspace_locations
++from nanobot.webui.workspace_files import (
++    WorkspaceFilesError,
++    attachment_disposition,
++    read_workspace_file,
++    workspace_files_listing,
++    workspace_files_search,
++)
+ from nanobot.webui.workspaces import WebUIWorkspaceController
+ 
+ _SLOW_WEBUI_HTTP_LOG_MS = 1_000
+@@ -226,6 +233,9 @@ _SESSION_TRACE_DETAIL_RE = re.compile(r"^/api/sessions/([^/]+)/webui-thread/trac
+ _SESSION_WEBUI_THREAD_RE = re.compile(r"^/api/sessions/([^/]+)/webui-thread$")
+ _SESSION_CONTEXT_RE = re.compile(r"^/api/sessions/([^/]+)/context$")
+ _SESSION_FILE_PREVIEW_RE = re.compile(r"^/api/sessions/([^/]+)/file-preview$")
++_SESSION_FILES_RE = re.compile(r"^/api/sessions/([^/]+)/files$")
++_SESSION_FILES_SEARCH_RE = re.compile(r"^/api/sessions/([^/]+)/files/search$")
++_SESSION_FILE_DOWNLOAD_RE = re.compile(r"^/api/sessions/([^/]+)/files/download$")
+ _SESSION_AUTOMATIONS_RE = re.compile(r"^/api/sessions/([^/]+)/automations$")
+ _SESSION_SUBAGENT_THREAD_RE = re.compile(r"/api/sessions/([^/]+)/subagents/([^/]+)/webui-thread")
+ _SESSION_SUBAGENTS_RE = re.compile(r"/api/sessions/([^/]+)/subagents")
+@@ -857,6 +867,18 @@ class GatewayHTTPHandler:
+         if m:
+             return await asyncio.to_thread(self._handle_file_preview, request, m.group(1))
+ 
++        m = _SESSION_FILES_RE.match(got)
++        if m:
++            return await asyncio.to_thread(self._handle_workspace_files, request, m.group(1))
++
++        m = _SESSION_FILES_SEARCH_RE.match(got)
++        if m:
++            return await asyncio.to_thread(self._handle_workspace_files_search, request, m.group(1))
++
++        m = _SESSION_FILE_DOWNLOAD_RE.match(got)
++        if m:
++            return await asyncio.to_thread(self._handle_workspace_file_download, request, m.group(1))
++
+         m = _SESSION_AUTOMATIONS_RE.match(got)
+         if m:
+             return await asyncio.to_thread(self._handle_session_automations, request, m.group(1))
+@@ -1458,6 +1480,66 @@ class GatewayHTTPHandler:
+             extra_headers=_NO_STORE_HEADERS,
+         )
+ 
++    def _handle_workspace_files(self, request: WsRequest, key: str) -> Response:
++        decoded_key = self._authorize_websocket_session(request, key)
++        if isinstance(decoded_key, Response):
++            return decoded_key
++        query = _parse_query(request.path)
++        try:
++            scope = self.workspaces.scope_for_session_key(decoded_key)
++            payload = workspace_files_listing(
++                _query_first(query, "path") or "",
++                scope=scope,
++                show_hidden=_query_first(query, "hidden") == "1",
++            )
++        except WorkspaceFilesError as e:
++            return _http_error(e.status, e.message)
++        return _http_json_response(
++            payload,
++            accept_encoding=_combined_list_header(request.headers, "Accept-Encoding"),
++            extra_headers=_NO_STORE_HEADERS,
++        )
++
++    def _handle_workspace_files_search(self, request: WsRequest, key: str) -> Response:
++        decoded_key = self._authorize_websocket_session(request, key)
++        if isinstance(decoded_key, Response):
++            return decoded_key
++        query = _parse_query(request.path)
++        try:
++            scope = self.workspaces.scope_for_session_key(decoded_key)
++            payload = workspace_files_search(
++                _query_first(query, "path") or "",
++                scope=scope,
++                query=_query_first(query, "q") or "",
++                show_hidden=_query_first(query, "hidden") == "1",
++            )
++        except WorkspaceFilesError as e:
++            return _http_error(e.status, e.message)
++        return _http_json_response(
++            payload,
++            accept_encoding=_combined_list_header(request.headers, "Accept-Encoding"),
++            extra_headers=_NO_STORE_HEADERS,
++        )
++
++    def _handle_workspace_file_download(self, request: WsRequest, key: str) -> Response:
++        decoded_key = self._authorize_websocket_session(request, key)
++        if isinstance(decoded_key, Response):
++            return decoded_key
++        try:
++            scope = self.workspaces.scope_for_session_key(decoded_key)
++            name, body = read_workspace_file(_query_first(_parse_query(request.path), "path"), scope=scope)
++        except WorkspaceFilesError as e:
++            return _http_error(e.status, e.message)
++        return _http_response(
++            body,
++            content_type="application/octet-stream",
++            extra_headers=[
++                ("Content-Disposition", attachment_disposition(name)),
++                ("X-Content-Type-Options", "nosniff"),
++                ("Cache-Control", "no-store"),
++            ],
++        )
++
+     def _handle_session_automations(self, request: WsRequest, key: str) -> Response:
+         decoded_key = self._authorize_websocket_session(request, key)
+         if isinstance(decoded_key, Response):

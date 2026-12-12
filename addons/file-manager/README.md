@@ -26,7 +26,34 @@ Browse, download and upload the files of a chat's workspace directly from the We
 
 ## Install
 
-This add-on is a **patch** for nanobot. Follow [../../docs/install-patches.md](../../docs/install-patches.md): clone nanobot at the pinned commit, `git am` the patches from `patches/` in this folder, build the Docker image and run it.
+This add-on is a **patch series** (5 commits).
+
+| | |
+|---|---|
+| Pinned nanobot commit | [`136bb53f3`](https://github.com/HKUDS/nanobot/commit/136bb53f35f2d8ca645fae9c7486988d452a1b8a) (13 Dec 2026) |
+| Patches | [`patches/`](patches/) — routes, panel, docs, preview-pane fix, optional actions |
+| Branch | [`Mr-Coquin/nanobot:feat/webui-file-manager`](https://github.com/Mr-Coquin/nanobot/tree/feat/webui-file-manager) |
+
+1. Get nanobot at the pinned commit and apply the patches:
+
+   ```bash
+   git clone https://github.com/HKUDS/nanobot.git
+   cd nanobot
+   git checkout 136bb53f35f2d8ca645fae9c7486988d452a1b8a
+   git am /path/to/nanobot-addons/addons/file-manager/patches/*.patch
+   ```
+
+2. Build and start with the repository's `docker-compose.yml`:
+
+   ```bash
+   docker compose build && docker compose up -d
+   ```
+
+3. Open a chat in the WebUI and click **Files** in the thread header. A brand-new chat gets the button after its first message.
+
+Only want browsing, download and upload? Apply patches `0001`–`0003` and skip `0005`. Patch `0004` is a standalone fix for the preview pane and can be applied on its own.
+
+See [docs/install-patches.md](../../docs/install-patches.md) for updating and rollback.
 
 ## Configuration
 
@@ -55,7 +82,7 @@ Deleted items are moved to the `.trash` folder inside the workspace, so a mistak
 
 | nanobot commit | Status |
 |---|---|
-| `<pinned commit>` | Tested |
+| `136bb53f3` (13 Dec 2026) | Tested — pytest, ruff, typecheck, WebUI build and vitest pass |
 
 ## Uninstall
 

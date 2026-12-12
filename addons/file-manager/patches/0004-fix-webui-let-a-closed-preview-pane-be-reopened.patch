@@ -1,0 +1,569 @@
+From dc17fbf3b8246d7ca6564dc7e0b9413f8cbee31f Mon Sep 17 00:00:00 2001
+From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 22:34:23 +0200
+Subject: [PATCH 4/5] fix(webui): let a closed preview pane be reopened
+
+Closing the right-hand preview pane discarded its tabs, so the files could not be brought back. The pane now keeps its tabs when it is closed, and a button in the thread header brings it back on the tab that was on screen. Closing a tab still removes that file.
+---
+ webui/src/components/thread/ThreadHeader.tsx |  5 ++
+ webui/src/components/thread/ThreadShell.tsx  | 58 +++++++++++++++-----
+ webui/src/hooks/useFilePreviewState.ts       | 32 ++++++++---
+ webui/src/i18n/locales/en/common.json        |  3 +-
+ webui/src/i18n/locales/es/common.json        |  3 +-
+ webui/src/i18n/locales/fr/common.json        |  3 +-
+ webui/src/i18n/locales/he/common.json        |  3 +-
+ webui/src/i18n/locales/id/common.json        |  3 +-
+ webui/src/i18n/locales/ja/common.json        |  3 +-
+ webui/src/i18n/locales/ko/common.json        |  3 +-
+ webui/src/i18n/locales/pt-BR/common.json     |  3 +-
+ webui/src/i18n/locales/ru/common.json        |  3 +-
+ webui/src/i18n/locales/vi/common.json        |  3 +-
+ webui/src/i18n/locales/zh-CN/common.json     |  3 +-
+ webui/src/i18n/locales/zh-TW/common.json     |  3 +-
+ webui/src/icons/index.tsx                    |  1 +
+ webui/src/icons/svg/panel-right-open.svg     |  1 +
+ webui/src/tests/preview-pane.test.tsx        | 30 +++++++++-
+ webui/src/tests/thread-shell.test.tsx        | 46 ++++++++++++++++
+ 19 files changed, 176 insertions(+), 33 deletions(-)
+ create mode 100644 webui/src/icons/svg/panel-right-open.svg
+
+diff --git a/webui/src/components/thread/ThreadHeader.tsx b/webui/src/components/thread/ThreadHeader.tsx
+index bb1e2a6aa..78b884fc4 100644
+--- a/webui/src/components/thread/ThreadHeader.tsx
++++ b/webui/src/components/thread/ThreadHeader.tsx
+@@ -18,6 +18,7 @@ const controlsClassName = cn(
+ export interface ThreadHeaderActionsProps {
+   actions?: ReactNode;
+   filesAction?: ReactNode;
++  reopenPreviewAction?: ReactNode;
+   promptNavigatorAction?: ReactNode;
+   sessionInfoAction?: ReactNode;
+   temporaryChatEnabled?: boolean;
+@@ -28,6 +29,7 @@ export interface ThreadHeaderActionsProps {
+ export function ThreadHeaderActions({
+   actions,
+   filesAction,
++  reopenPreviewAction,
+   promptNavigatorAction,
+   sessionInfoAction,
+   temporaryChatEnabled = false,
+@@ -41,6 +43,7 @@ export function ThreadHeaderActions({
+       {sessionInfoAction}
+       {promptNavigatorAction}
+       {filesAction}
++      {reopenPreviewAction}
+       {actions}
+       {onTemporaryChatEnabledChange ? (
+         <HoverHint content={t("temporaryChat.title")} side="bottom">
+@@ -101,6 +104,7 @@ export function ThreadHeader({
+   hideTitle = false,
+   actions,
+   filesAction,
++  reopenPreviewAction,
+   minimal = false,
+   promptNavigatorAction,
+   sessionInfoAction,
+@@ -168,6 +172,7 @@ export function ThreadHeader({
+           sessionInfoAction={sessionInfoAction}
+           promptNavigatorAction={promptNavigatorAction}
+           filesAction={filesAction}
++          reopenPreviewAction={reopenPreviewAction}
+           actions={actions}
+           temporaryChatEnabled={temporaryChatEnabled}
+           temporaryChatDisabled={temporaryChatDisabled}
+diff --git a/webui/src/components/thread/ThreadShell.tsx b/webui/src/components/thread/ThreadShell.tsx
+index 78dcfc844..69b4e04dd 100644
+--- a/webui/src/components/thread/ThreadShell.tsx
++++ b/webui/src/components/thread/ThreadShell.tsx
+@@ -30,6 +30,8 @@ import type { QuoteSelection } from "./AssistantSelectionAction";
+ import { revealQuote, useQuoteHighlights } from "./quote-ranges";
+ import { ThreadComposer } from "@/components/thread/ThreadComposer";
+ import { Button } from "@/components/ui/button";
++import { HoverHint } from "@/components/ui/tooltip";
++import { PanelRightOpen } from "@/icons";
+ import { LoadingRing } from "@/components/ui/loading-ring";
+ import { ShakeBox } from "@/components/ui/motion-primitives";
+ import { useGatewayOfflineState } from "@/hooks/useGatewayOfflineState";
+@@ -509,7 +511,7 @@ function ThreadShellContent({
+   } | null>(null);
+   const sandboxNotice = useSandboxNotice(client, chatId, webuiCapabilities.includes("webui.sandbox-settings.v1"));
+   const [submittedViewportTurn, setSubmittedViewportTurn] = useState<{ chatId: string; turnId: string } | null>(null);
+-  const { state: previewState, openFile, resolveFile, selectTab, closeTab, close: closePreview, setWidth: setFilePreviewWidth } =
++  const { state: previewState, openFile, resolveFile, selectTab, closeTab, close: closePreview, reopen: reopenPreview, setWidth: setFilePreviewWidth } =
+     useFilePreviewState(previewSessionKey, filePreviewStore);
+   const [contextSidebarOpen, setContextSidebarOpen] = useState(false);
+   useLayoutEffect(() => {
+@@ -1319,17 +1321,22 @@ function ThreadShellContent({
+       throw error;
+     }), [client, chatId]);
+ 
+-  const handleCloseFilePreview = useCallback(() => {
+-    if (!previewSessionKey || !previewState.activeId || filePreviewClosing) return;
++  const startPreviewClose = useCallback((state: FilePreviewState) => {
++    if (!previewSessionKey) return;
+     cancelPreviewResize();
+-    setClosingPreview({ key: previewSessionKey, state: previewState });
+-    // Record the closed state immediately, even if navigation interrupts the animation.
+-    closePreview();
++    setClosingPreview({ key: previewSessionKey, state });
+     filePreviewCloseTimerRef.current = window.setTimeout(() => {
+       filePreviewCloseTimerRef.current = null;
+       setClosingPreview(null);
+     }, FILE_PREVIEW_CLOSE_ANIMATION_MS);
+-  }, [cancelPreviewResize, previewSessionKey, filePreviewClosing, previewState, closePreview]);
++  }, [cancelPreviewResize, previewSessionKey]);
++
++  const handleCloseFilePreview = useCallback(() => {
++    if (!previewSessionKey || !previewState.activeId || filePreviewClosing) return;
++    startPreviewClose(previewState);
++    // Record the hidden state immediately, even if navigation interrupts the animation.
++    closePreview();
++  }, [startPreviewClose, previewSessionKey, filePreviewClosing, previewState, closePreview]);
+ 
+   const cancelPreviewClose = useCallback(() => {
+     cancelPreviewResize();
+@@ -1346,6 +1353,12 @@ function ThreadShellContent({
+     openFile(path);
+   }, [cancelPreviewClose, openFile]);
+ 
++  const handleReopenFilePreview = useCallback(() => {
++    setContextSidebarOpen(false);
++    cancelPreviewClose();
++    reopenPreview();
++  }, [cancelPreviewClose, reopenPreview]);
++
+   const handleContextSidebarOpenChange = useCallback((open: boolean) => {
+     if (open) {
+       cancelPreviewClose(); closePreview();
+@@ -1354,12 +1367,13 @@ function ThreadShellContent({
+   }, [cancelPreviewClose, closePreview]);
+ 
+   const handleClosePreviewTab = useCallback((id: string) => {
+-    if (previewState.tabs.length === 1) handleCloseFilePreview();
+-    else {
+-      cancelPreviewResize();
+-      closeTab(id);
+-    }
+-  }, [cancelPreviewResize, previewState.tabs.length, handleCloseFilePreview, closeTab]);
++    if (previewState.tabs.length === 1) {
++      // The last tab leaves the pane: animate it out, then drop the file itself.
++      if (filePreviewClosing) return;
++      startPreviewClose(previewState);
++    } else cancelPreviewResize();
++    closeTab(id);
++  }, [cancelPreviewResize, filePreviewClosing, previewState, startPreviewClose, closeTab]);
+ 
+   // Markdown blocks can retain rendered links while their text is unchanged.
+   // Keep their callback stable, but always act on the current pane/session state.
+@@ -1585,6 +1599,22 @@ function ThreadShellContent({
+   const filesAction = previewSessionKey ? (
+     <FilesPanel key={previewSessionKey} sessionKey={previewSessionKey} token={token} />
+   ) : undefined;
++  // Closing the pane keeps its files; offer them back while nothing else holds the sidebar.
++  const reopenPreviewAction = previewSessionKey && !previewOpen && !contextSidebarOpen && previewState.tabs.length > 0 ? (
++    <HoverHint content={t("previewTabs.reopen")} side="bottom">
++      <Button
++        type="button"
++        variant="ghost"
++        size="icon"
++        aria-label={t("previewTabs.reopen")}
++        data-testid="reopen-preview-pane"
++        onClick={handleReopenFilePreview}
++        className="host-no-drag h-8 w-8 shrink-0 rounded-control text-muted-foreground hover:text-foreground"
++      >
++        <PanelRightOpen className="h-4 w-4" aria-hidden />
++      </Button>
++    </HoverHint>
++  ) : undefined;
+   const actionsPortaled = actionsPortalTarget !== undefined;
+   const goalPortaled = goalPortalTarget !== undefined;
+   const threadHeaderActions = (
+@@ -1592,6 +1622,7 @@ function ThreadShellContent({
+       sessionInfoAction={sessionInfoAction}
+       promptNavigatorAction={promptNavigatorAction}
+       filesAction={filesAction}
++      reopenPreviewAction={reopenPreviewAction}
+       actions={headerActions}
+       temporaryChatEnabled={temporaryChatEnabled}
+       temporaryChatDisabled={booting || turnActive}
+@@ -1615,6 +1646,7 @@ function ThreadShellContent({
+       hideTitle={hideHeaderTitle}
+       actions={actionsPortaled ? undefined : headerActions}
+       filesAction={actionsPortaled ? undefined : filesAction}
++      reopenPreviewAction={actionsPortaled ? undefined : reopenPreviewAction}
+       minimal={!session && !loading}
+       promptNavigatorAction={actionsPortaled ? undefined : promptNavigatorAction}
+       sessionInfoAction={actionsPortaled ? undefined : sessionInfoAction}
+diff --git a/webui/src/hooks/useFilePreviewState.ts b/webui/src/hooks/useFilePreviewState.ts
+index ed37c92ec..4068a44dd 100644
+--- a/webui/src/hooks/useFilePreviewState.ts
++++ b/webui/src/hooks/useFilePreviewState.ts
+@@ -10,9 +10,11 @@ export interface FilePreviewState {
+   tabs: PreviewTab[];
+   activeId: string | null;
+   width: number;
++  /** The tab a hidden pane brings back; null while the pane is on screen. */
++  hiddenId: string | null;
+ }
+ 
+-const EMPTY_PREVIEW: FilePreviewState = { tabs: [], activeId: null, width: 544 };
++const EMPTY_PREVIEW: FilePreviewState = { tabs: [], activeId: null, width: 544, hiddenId: null };
+ 
+ /** App-lifetime view state only. Never stores file contents or writes to browser storage. */
+ export class FilePreviewStore {
+@@ -31,7 +33,8 @@ export class FilePreviewStore {
+   update(key: string, patch: Partial<FilePreviewState>) {
+     const previous = this.get(key);
+     const next = { ...previous, ...patch };
+-    if (previous.tabs === next.tabs && previous.width === next.width && previous.activeId === next.activeId) return;
++    if (previous.tabs === next.tabs && previous.width === next.width
++      && previous.activeId === next.activeId && previous.hiddenId === next.hiddenId) return;
+     this.states.set(key, next);
+     this.listeners.forEach((listener) => listener());
+   }
+@@ -41,7 +44,7 @@ export class FilePreviewStore {
+     const id = `file:${value}`;
+     const tabs = previous.tabs.some((tab) => tab.id === id)
+       ? previous.tabs : [...previous.tabs, { id, value }];
+-    this.update(key, { tabs, activeId: id });
++    this.update(key, { tabs, activeId: id, hiddenId: null });
+   }
+ 
+   /** Reconcile aliases only after the gateway has resolved and authorized the file. */
+@@ -59,7 +62,7 @@ export class FilePreviewStore {
+   }
+ 
+   select(key: string, id: string) {
+-    if (this.get(key).tabs.some((tab) => tab.id === id)) this.update(key, { activeId: id });
++    if (this.get(key).tabs.some((tab) => tab.id === id)) this.update(key, { activeId: id, hiddenId: null });
+   }
+ 
+   closeTab(key: string, id: string) {
+@@ -69,11 +72,23 @@ export class FilePreviewStore {
+     const tabs = previous.tabs.filter((tab) => tab.id !== id);
+     const activeId = previous.activeId === id
+       ? (tabs[Math.min(index, tabs.length - 1)]?.id ?? null) : previous.activeId;
+-    this.update(key, { tabs, activeId });
++    this.update(key, { tabs, activeId, hiddenId: previous.hiddenId === id ? null : previous.hiddenId });
+   }
+ 
++  /** Hide the pane but keep its files, so the user can bring them back. */
+   close(key: string) {
+-    this.update(key, { tabs: [], activeId: null });
++    const previous = this.get(key);
++    this.update(key, { activeId: null, hiddenId: previous.activeId ?? previous.hiddenId });
++  }
++
++  /** Show the hidden pane again on the tab that was on screen when it was closed. */
++  reopen(key: string) {
++    const previous = this.get(key);
++    const id = previous.hiddenId && previous.tabs.some((tab) => tab.id === previous.hiddenId)
++      ? previous.hiddenId
++      : previous.tabs[previous.tabs.length - 1]?.id ?? null;
++    if (!id) return;
++    this.update(key, { activeId: id, hiddenId: null });
+   }
+ 
+   delete(key: string) {
+@@ -109,5 +124,8 @@ export function useFilePreviewState(key: string | null, sharedStore?: FilePrevie
+   const close = useCallback(() => {
+     if (key) store.close(key);
+   }, [key, store]);
+-  return { state, openFile, resolveFile, selectTab, closeTab, close, setWidth };
++  const reopen = useCallback(() => {
++    if (key) store.reopen(key);
++  }, [key, store]);
++  return { state, openFile, resolveFile, selectTab, closeTab, close, reopen, setWidth };
+ }
+diff --git a/webui/src/i18n/locales/en/common.json b/webui/src/i18n/locales/en/common.json
+index 9a64ae3bc..b92caf17f 100644
+--- a/webui/src/i18n/locales/en/common.json
++++ b/webui/src/i18n/locales/en/common.json
+@@ -351,7 +351,8 @@
+   "previewTabs": {
+     "title": "Preview",
+     "closeTab": "Close {{name}}",
+-    "closeAll": "Close preview pane"
++    "closeAll": "Close preview pane",
++    "reopen": "Reopen preview pane"
+   },
+   "starPrompt": {
+     "footerAction": "Star nanobot on GitHub",
+diff --git a/webui/src/i18n/locales/es/common.json b/webui/src/i18n/locales/es/common.json
+index e77a7b2b5..1f8247cca 100644
+--- a/webui/src/i18n/locales/es/common.json
++++ b/webui/src/i18n/locales/es/common.json
+@@ -351,7 +351,8 @@
+   "previewTabs": {
+     "title": "Vista previa",
+     "closeTab": "Cerrar {{name}}",
+-    "closeAll": "Cerrar panel de vista previa"
++    "closeAll": "Cerrar panel de vista previa",
++    "reopen": "Reabrir panel de vista previa"
+   },
+   "starPrompt": {
+     "footerAction": "Dale una estrella a nanobot",
+diff --git a/webui/src/i18n/locales/fr/common.json b/webui/src/i18n/locales/fr/common.json
+index 1fd80fb8f..4eabe7d71 100644
+--- a/webui/src/i18n/locales/fr/common.json
++++ b/webui/src/i18n/locales/fr/common.json
+@@ -351,7 +351,8 @@
+   "previewTabs": {
+     "title": "Aperçu",
+     "closeTab": "Fermer {{name}}",
+-    "closeAll": "Fermer le panneau d’aperçu"
++    "closeAll": "Fermer le panneau d’aperçu",
++    "reopen": "Rouvrir le panneau d’aperçu"
+   },
+   "starPrompt": {
+     "footerAction": "Ajouter une étoile à nanobot",
+diff --git a/webui/src/i18n/locales/he/common.json b/webui/src/i18n/locales/he/common.json
+index 6a815d61d..989b0078e 100644
+--- a/webui/src/i18n/locales/he/common.json
++++ b/webui/src/i18n/locales/he/common.json
+@@ -351,7 +351,8 @@
+   "previewTabs": {
+     "title": "תצוגה מקדימה",
+     "closeTab": "סגירת {{name}}",
+-    "closeAll": "סגירת חלונית התצוגה המקדימה"
++    "closeAll": "סגירת חלונית התצוגה המקדימה",
++    "reopen": "פתיחה מחדש של חלונית התצוגה המקדימה"
+   },
+   "starPrompt": {
+     "footerAction": "מתן כוכב ל־nanobot ב־GitHub",
+diff --git a/webui/src/i18n/locales/id/common.json b/webui/src/i18n/locales/id/common.json
+index fa565cb2c..a9eba083c 100644
+--- a/webui/src/i18n/locales/id/common.json
++++ b/webui/src/i18n/locales/id/common.json
+@@ -351,7 +351,8 @@
+   "previewTabs": {
+     "title": "Pratinjau",
+     "closeTab": "Tutup {{name}}",
+-    "closeAll": "Tutup panel pratinjau"
++    "closeAll": "Tutup panel pratinjau",
++    "reopen": "Buka kembali panel pratinjau"
+   },
+   "starPrompt": {
+     "footerAction": "Beri bintang untuk nanobot",
+diff --git a/webui/src/i18n/locales/ja/common.json b/webui/src/i18n/locales/ja/common.json
+index c05cce437..40b5882ed 100644
+--- a/webui/src/i18n/locales/ja/common.json
++++ b/webui/src/i18n/locales/ja/common.json
+@@ -351,7 +351,8 @@
+   "previewTabs": {
+     "title": "プレビュー",
+     "closeTab": "{{name}} を閉じる",
+-    "closeAll": "プレビューパネルを閉じる"
++    "closeAll": "プレビューパネルを閉じる",
++    "reopen": "プレビューパネルを再度開く"
+   },
+   "starPrompt": {
+     "footerAction": "nanobot にスターを付ける",
+diff --git a/webui/src/i18n/locales/ko/common.json b/webui/src/i18n/locales/ko/common.json
+index 9dbe8477f..7b617483d 100644
+--- a/webui/src/i18n/locales/ko/common.json
++++ b/webui/src/i18n/locales/ko/common.json
+@@ -351,7 +351,8 @@
+   "previewTabs": {
+     "title": "미리보기",
+     "closeTab": "{{name}} 닫기",
+-    "closeAll": "미리보기 패널 닫기"
++    "closeAll": "미리보기 패널 닫기",
++    "reopen": "미리보기 패널 다시 열기"
+   },
+   "starPrompt": {
+     "footerAction": "nanobot에 스타 남기기",
+diff --git a/webui/src/i18n/locales/pt-BR/common.json b/webui/src/i18n/locales/pt-BR/common.json
+index f650d881a..ebbfe5123 100644
+--- a/webui/src/i18n/locales/pt-BR/common.json
++++ b/webui/src/i18n/locales/pt-BR/common.json
+@@ -351,7 +351,8 @@
+   "previewTabs": {
+     "title": "Prévia",
+     "closeTab": "Fechar {{name}}",
+-    "closeAll": "Fechar painel de prévia"
++    "closeAll": "Fechar painel de prévia",
++    "reopen": "Reabrir painel de prévia"
+   },
+   "starPrompt": {
+     "footerAction": "Dê uma estrela ao nanobot",
+diff --git a/webui/src/i18n/locales/ru/common.json b/webui/src/i18n/locales/ru/common.json
+index 54b234fcb..a47ed4afa 100644
+--- a/webui/src/i18n/locales/ru/common.json
++++ b/webui/src/i18n/locales/ru/common.json
+@@ -351,7 +351,8 @@
+   "previewTabs": {
+     "title": "Предпросмотр",
+     "closeTab": "Закрыть {{name}}",
+-    "closeAll": "Закрыть панель предпросмотра"
++    "closeAll": "Закрыть панель предпросмотра",
++    "reopen": "Снова открыть панель предпросмотра"
+   },
+   "starPrompt": {
+     "footerAction": "Поставить звезду nanobot на GitHub",
+diff --git a/webui/src/i18n/locales/vi/common.json b/webui/src/i18n/locales/vi/common.json
+index 33e09de3d..f8fa03444 100644
+--- a/webui/src/i18n/locales/vi/common.json
++++ b/webui/src/i18n/locales/vi/common.json
+@@ -351,7 +351,8 @@
+   "previewTabs": {
+     "title": "Xem trước",
+     "closeTab": "Đóng {{name}}",
+-    "closeAll": "Đóng khung xem trước"
++    "closeAll": "Đóng khung xem trước",
++    "reopen": "Mở lại khung xem trước"
+   },
+   "starPrompt": {
+     "footerAction": "Tặng nanobot một sao",
+diff --git a/webui/src/i18n/locales/zh-CN/common.json b/webui/src/i18n/locales/zh-CN/common.json
+index 4a6ae4a44..2fe2fd002 100644
+--- a/webui/src/i18n/locales/zh-CN/common.json
++++ b/webui/src/i18n/locales/zh-CN/common.json
+@@ -351,7 +351,8 @@
+   "previewTabs": {
+     "title": "预览",
+     "closeTab": "关闭 {{name}}",
+-    "closeAll": "关闭预览栏"
++    "closeAll": "关闭预览栏",
++    "reopen": "重新打开预览栏"
+   },
+   "starPrompt": {
+     "footerAction": "给 nanobot 点个 Star",
+diff --git a/webui/src/i18n/locales/zh-TW/common.json b/webui/src/i18n/locales/zh-TW/common.json
+index 4edfbcfa2..6b6fe70fc 100644
+--- a/webui/src/i18n/locales/zh-TW/common.json
++++ b/webui/src/i18n/locales/zh-TW/common.json
+@@ -351,7 +351,8 @@
+   "previewTabs": {
+     "title": "預覽",
+     "closeTab": "關閉 {{name}}",
+-    "closeAll": "關閉預覽欄"
++    "closeAll": "關閉預覽欄",
++    "reopen": "重新開啟預覽欄"
+   },
+   "starPrompt": {
+     "footerAction": "給 nanobot 一顆 Star",
+diff --git a/webui/src/icons/index.tsx b/webui/src/icons/index.tsx
+index f235b360a..8da9b2842 100644
+--- a/webui/src/icons/index.tsx
++++ b/webui/src/icons/index.tsx
+@@ -51,6 +51,7 @@ export const Rows2 = /*#__PURE__*/ createIcon("rows", <><path d="M8.74 2.5c1.83
+ export const PanelsTopLeft = /*#__PURE__*/ createIcon("panels-top-left", <><path d="M8.74 2.5c1.83 0 2.75 0 3.42 0.41a2.8 2.8 0 0 1 0.93 0.93c0.41 0.67 0.41 1.59 0.41 3.42L13.5 8.74c0 1.83 0 2.75-0.41 3.42a2.8 2.8 0 0 1-0.93 0.93c-0.67 0.41-1.59 0.41-3.42 0.41L7.26 13.5c-1.83 0-2.75 0-3.42-0.41a2.8 2.8 0 0 1-0.93-0.93c-0.41-0.67-0.41-1.59-0.41-3.42L2.5 7.26c0-1.83 0-2.75 0.41-3.42a2.8 2.8 0 0 1 0.93-0.93c0.67-0.41 1.59-0.41 3.42-0.41Z"/><path d="M2.5 6.5H13.5M6.5 6.5V13.5" fill="none"/></>);
+ export const PanelLeft = /*#__PURE__*/ createIcon("panel-left", <><path d="M8.74 2.5c1.83 0 2.75 0 3.42 0.41a2.8 2.8 0 0 1 0.93 0.93c0.41 0.67 0.41 1.59 0.41 3.42L13.5 8.74c0 1.83 0 2.75-0.41 3.42a2.8 2.8 0 0 1-0.93 0.93c-0.67 0.41-1.59 0.41-3.42 0.41L7.26 13.5c-1.83 0-2.75 0-3.42-0.41a2.8 2.8 0 0 1-0.93-0.93c-0.41-0.67-0.41-1.59-0.41-3.42L2.5 7.26c0-1.83 0-2.75 0.41-3.42a2.8 2.8 0 0 1 0.93-0.93c0.67-0.41 1.59-0.41 3.42-0.41Z"/><path d="M6.5 2.5V13.5" fill="none"/></>);
+ export const PanelRightClose = /*#__PURE__*/ createIcon("panel-right-close", <><path d="M8.74 2.5c1.83 0 2.75 0 3.42 0.41a2.8 2.8 0 0 1 0.93 0.93c0.41 0.67 0.41 1.59 0.41 3.42L13.5 8.74c0 1.83 0 2.75-0.41 3.42a2.8 2.8 0 0 1-0.93 0.93c-0.67 0.41-1.59 0.41-3.42 0.41L7.26 13.5c-1.83 0-2.75 0-3.42-0.41a2.8 2.8 0 0 1-0.93-0.93c-0.41-0.67-0.41-1.59-0.41-3.42L2.5 7.26c0-1.83 0-2.75 0.41-3.42a2.8 2.8 0 0 1 0.93-0.93c0.67-0.41 1.59-0.41 3.42-0.41Z"/><path d="M10.5 2.5V13.5M5.5 6.25L7.25 8L5.5 9.75" fill="none"/></>);
++export const PanelRightOpen = /*#__PURE__*/ createIcon("panel-right-open", <><path d="M8.74 2.5c1.83 0 2.75 0 3.42 0.41a2.8 2.8 0 0 1 0.93 0.93c0.41 0.67 0.41 1.59 0.41 3.42L13.5 8.74c0 1.83 0 2.75-0.41 3.42a2.8 2.8 0 0 1-0.93 0.93c-0.67 0.41-1.59 0.41-3.42 0.41L7.26 13.5c-1.83 0-2.75 0-3.42-0.41a2.8 2.8 0 0 1-0.93-0.93c-0.41-0.67-0.41-1.59-0.41-3.42L2.5 7.26c0-1.83 0-2.75 0.41-3.42a2.8 2.8 0 0 1 0.93-0.93c0.67-0.41 1.59-0.41 3.42-0.41Z"/><path d="M10.5 2.5V13.5M7.25 6.25L5.5 8L7.25 9.75" fill="none"/></>);
+ export const Grid2X2 = /*#__PURE__*/ createIcon("grid-2x2", <><path d="M8.74 2.5c1.83 0 2.75 0 3.42 0.41a2.8 2.8 0 0 1 0.93 0.93c0.41 0.67 0.41 1.59 0.41 3.42L13.5 8.74c0 1.83 0 2.75-0.41 3.42a2.8 2.8 0 0 1-0.93 0.93c-0.67 0.41-1.59 0.41-3.42 0.41L7.26 13.5c-1.83 0-2.75 0-3.42-0.41a2.8 2.8 0 0 1-0.93-0.93c-0.41-0.67-0.41-1.59-0.41-3.42L2.5 7.26c0-1.83 0-2.75 0.41-3.42a2.8 2.8 0 0 1 0.93-0.93c0.67-0.41 1.59-0.41 3.42-0.41Z"/><path d="M8 2.5V13.5M2.5 8H13.5" fill="none"/></>);
+ export const GripVertical = /*#__PURE__*/ createIcon("grip-vertical", <><circle cx="5.5" cy="3.5" r="0.95" fill="currentColor" stroke="none"/><circle cx="10.5" cy="3.5" r="0.95" fill="currentColor" stroke="none"/><circle cx="5.5" cy="8" r="0.95" fill="currentColor" stroke="none"/><circle cx="10.5" cy="8" r="0.95" fill="currentColor" stroke="none"/><circle cx="5.5" cy="12.5" r="0.95" fill="currentColor" stroke="none"/><circle cx="10.5" cy="12.5" r="0.95" fill="currentColor" stroke="none"/></>);
+ export const ConversationIcon = /*#__PURE__*/ createIcon("conversation", <><path d="M4.5 3.15H11.5C12.9 3.15 13.5 3.75 13.5 5.15V10.35C13.5 11.75 12.9 12.35 11.5 12.35H6.25L3.35 13.95V12.15C2.8 11.75 2.5 11.15 2.5 10.35V5.15C2.5 3.75 3.1 3.15 4.5 3.15Z"/><path d="M5.5 6.85H10.5M5.5 9.35H8.5" fill="none"/></>, { productName: "conversation" });
+diff --git a/webui/src/icons/svg/panel-right-open.svg b/webui/src/icons/svg/panel-right-open.svg
+new file mode 100644
+index 000000000..e61675077
+--- /dev/null
++++ b/webui/src/icons/svg/panel-right-open.svg
+@@ -0,0 +1 @@
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M8.74 2.5c1.83 0 2.75 0 3.42 0.41a2.8 2.8 0 0 1 0.93 0.93c0.41 0.67 0.41 1.59 0.41 3.42L13.5 8.74c0 1.83 0 2.75-0.41 3.42a2.8 2.8 0 0 1-0.93 0.93c-0.67 0.41-1.59 0.41-3.42 0.41L7.26 13.5c-1.83 0-2.75 0-3.42-0.41a2.8 2.8 0 0 1-0.93-0.93c-0.41-0.67-0.41-1.59-0.41-3.42L2.5 7.26c0-1.83 0-2.75 0.41-3.42a2.8 2.8 0 0 1 0.93-0.93c0.67-0.41 1.59-0.41 3.42-0.41Z"/><path d="M10.5 2.5V13.5M7.25 6.25L5.5 8L7.25 9.75" fill="none"/></svg>
+diff --git a/webui/src/tests/preview-pane.test.tsx b/webui/src/tests/preview-pane.test.tsx
+index d2a2636c0..0c80ad1eb 100644
+--- a/webui/src/tests/preview-pane.test.tsx
++++ b/webui/src/tests/preview-pane.test.tsx
+@@ -49,7 +49,9 @@ describe("preview tabs", () => {
+     expect(store.get("b").tabs).toHaveLength(1);
+     store.open("a", "chart.png");
+     store.close("a");
+-    expect(store.get("a")).toMatchObject({ tabs: [], activeId: null, width: 620 });
++    expect(store.get("a")).toMatchObject({ activeId: null, hiddenId: "file:chart.png", width: 620 });
++    store.reopen("a");
++    expect(store.get("a")).toMatchObject({ activeId: "file:chart.png", hiddenId: null });
+     store.delete("b");
+     store.clear();
+     expect(store.get("a").tabs).toEqual([]);
+@@ -58,6 +60,32 @@ describe("preview tabs", () => {
+     storage.mockRestore();
+   });
+ 
++  it("hides the pane on close and brings its tabs back on the tab that was on screen", () => {
++    const store = new FilePreviewStore();
++    store.open("a", "chart.png");
++    store.open("a", "index.html");
++    store.close("a");
++    expect(store.get("a").tabs.map(tab => tab.value)).toEqual(["chart.png", "index.html"]);
++    expect(store.get("a")).toMatchObject({ activeId: null, hiddenId: "file:index.html" });
++    store.reopen("a");
++    expect(store.get("a")).toMatchObject({ activeId: "file:index.html", hiddenId: null });
++    store.close("a");
++    store.close("a");
++    expect(store.get("a")).toMatchObject({ activeId: null, hiddenId: "file:index.html" });
++    store.closeTab("a", "file:index.html");
++    expect(store.get("a")).toMatchObject({ activeId: null, hiddenId: null });
++    store.reopen("a");
++    expect(store.get("a")).toMatchObject({ activeId: "file:chart.png", hiddenId: null });
++    store.close("a");
++    store.open("a", "data.json");
++    expect(store.get("a")).toMatchObject({ activeId: "file:data.json", hiddenId: null });
++    store.close("a");
++    store.select("a", "file:chart.png");
++    expect(store.get("a")).toMatchObject({ activeId: "file:chart.png", hiddenId: null });
++    store.reopen("b");
++    expect(store.get("b")).toEqual({ tabs: [], activeId: null, width: 544, hiddenId: null });
++  });
++
+   it("keeps one shell, supports keyboard tabs and close buttons, and never reloads the same tab", async () => {
+     const store = new FilePreviewStore();
+     store.open("a", "chart.png");
+diff --git a/webui/src/tests/thread-shell.test.tsx b/webui/src/tests/thread-shell.test.tsx
+index 0924611e6..9a36eb2af 100644
+--- a/webui/src/tests/thread-shell.test.tsx
++++ b/webui/src/tests/thread-shell.test.tsx
+@@ -1784,6 +1784,52 @@ describe("ThreadShell", () => {
+     }
+   });
+ 
++  it("reopens a closed preview pane with its tabs from the header", async () => {
++    const client = makeClient();
++    vi.mocked(fetch).mockImplementation(async (input) => {
++      const url = String(input);
++      if (url.includes("websocket%3Areopen-preview/webui-thread")) {
++        return httpJson(transcriptFromSimpleMessages([{
++          role: "assistant",
++          content: "Compare [first](notes/first.md) with [second](notes/second.md).",
++        }]));
++      }
++      if (url.includes("file-preview?")) {
++        const path = new URL(url, "http://gateway.test").searchParams.get("path") ?? "";
++        if (url.includes("probe=1")) return Response.json({ available: true });
++        return Response.json({
++          path, display_path: path, project_path: "", size: 12,
++          language: "text", content: `contents of ${path}`, truncated: false,
++        });
++      }
++      return { ok: false, status: 404, json: async () => ({}) } as Response;
++    });
++    await preloadMarkdownText();
++    render(wrap(client, <ThreadShell session={session("reopen-preview")} title="Reopen" onToggleSidebar={() => {}} />));
++    const references = await screen.findAllByTestId("inline-file-path");
++    expect(references).toHaveLength(2);
++    await waitFor(() => expect(references[0]).toHaveAttribute("role", "button"));
++    expect(screen.queryByRole("button", { name: "Reopen preview pane" })).not.toBeInTheDocument();
++    fireEvent.click(references[0]);
++    fireEvent.click(screen.getAllByTestId("inline-file-path")[1]);
++    expect(await screen.findByTestId("preview-pane")).toBeInTheDocument();
++    expect(screen.getAllByRole("tab")).toHaveLength(2);
++    expect(screen.getByRole("tab", { name: "second.md" })).toHaveAttribute("aria-selected", "true");
++    fireEvent.click(screen.getByRole("button", { name: "Close preview pane" }));
++    await waitFor(() => expect(screen.queryByTestId("preview-pane")).not.toBeInTheDocument());
++    fireEvent.click(await screen.findByRole("button", { name: "Reopen preview pane" }));
++    expect(await screen.findByTestId("preview-pane")).toBeInTheDocument();
++    expect(screen.getAllByRole("tab")).toHaveLength(2);
++    expect(screen.getByRole("tab", { name: "second.md" })).toHaveAttribute("aria-selected", "true");
++    expect(screen.queryByRole("button", { name: "Reopen preview pane" })).not.toBeInTheDocument();
++    // Closing a tab removes that file, so the last one leaves nothing to reopen.
++    fireEvent.click(screen.getByRole("button", { name: "Close second.md" }));
++    fireEvent.click(screen.getByRole("button", { name: "Close first.md" }));
++    await waitFor(() => expect(screen.queryByTestId("preview-pane")).not.toBeInTheDocument());
++    expect(screen.queryByRole("button", { name: "Reopen preview pane" })).not.toBeInTheDocument();
++    await resetThreadSubtest();
++  });
++
+   it("allows copying an automation reply before turn_end, keeps title static, and waits for parent settings with failure retry", async () => {
+     {
+       const client = makeClient();

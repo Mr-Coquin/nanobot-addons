@@ -35,7 +35,7 @@ This project is **unofficial** and is **not affiliated with HKUDS or the nanobot
 
 | | Add-on | Kind | Install | Upstream status | Description |
 |---|---|---|---|---|---|
-| 📁 | [File manager](addons/file-manager/) | Patch | ⏳ soon | [![under discussion](https://img.shields.io/badge/status-under_discussion-yellow.svg)](https://github.com/HKUDS/nanobot/issues/6822) | Browse, download and upload the files of a chat's workspace from the WebUI. Create/rename/move/edit/overwrite/delete-to-trash are optional switches in settings, all off by default. |
+| 📁 | [File manager](addons/file-manager/) | Patch | ✅ | [![under discussion](https://img.shields.io/badge/status-under_discussion-yellow.svg)](https://github.com/HKUDS/nanobot/issues/6822) | Browse, download and upload the files of a chat's workspace from the WebUI. Create/rename/move/edit/overwrite/delete-to-trash are optional switches in settings, all off by default. |
 | 🔊 | [Spoken replies (TTS)](addons/spoken-replies/) | Patch | ✅ | [![proposed](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7217) | Voice replies on Telegram and in the WebUI. |
 | 📄 | [Document preview](addons/document-preview/) | Patch | ✅ | [![proposed](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7218) | Full-size PDF and Office document preview in the WebUI. |
 | 🖥️ | [Browser live view](addons/browser-live-view/) | Patch (later: companion container) | ✅ | [![declined upstream](https://img.shields.io/badge/status-declined_upstream-red.svg)](https://github.com/HKUDS/nanobot/issues/7216) | Watch the agent's browser and take over for logins and 2FA. |
