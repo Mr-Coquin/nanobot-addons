@@ -45,7 +45,7 @@
 | 📑 | [Офисные инструменты для Docker](addons/docker-office-tools/) | Dockerfile-надстройка | ✅ | [![отклонено в апстриме](https://img.shields.io/badge/status-declined_upstream-red.svg)](https://github.com/HKUDS/nanobot/issues/7215) | Headless LibreOffice и шрифты поверх вашего образа nanobot. |
 | 🔌 | [Подключение SandBase](addons/sandbase-connection/) | Конфигурационный рецепт | ✅ | [![отклонено в апстриме](https://img.shields.io/badge/status-declined_upstream-red.svg)](https://github.com/HKUDS/nanobot/issues/7219) | SandBase через кастомное OpenAI-совместимое подключение, без изменений кода. |
 | 🤫 | [Молчаливые cron-ответы](addons/silent-cron-replies/) | Патч | ✅ | [![ещё не предложено](https://img.shields.io/badge/status-not_proposed_yet-lightgrey.svg)](#) | Планируемые проверки, которые молчат, когда докладывать нечего (`NO_REPLY`). |
-| 🧩 | [Внешние приложения в WebUI](addons/external-apps/) | Патч | ✅ | [![дополнение](https://img.shields.io/badge/status-addon-blue.svg)](addons/external-apps/) | Показ любого веб-приложения (просмотр браузера, n8n, дашборды) внутри WebUI, настраивается в настройках. |
+| 🧩 | [Внешние приложения в WebUI](addons/external-apps/) | Патч | ✅ | [![предложено](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7362) | Показ любого веб-приложения (просмотр браузера, n8n, дашборды) внутри WebUI, настраивается в настройках. |
 
 ## Как работает установка
 

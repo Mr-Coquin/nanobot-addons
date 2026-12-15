@@ -1,10 +1,10 @@
 # 🧩 External apps in the WebUI
 
-[![status](https://img.shields.io/badge/status-addon-blue.svg)](#)
+[![proposed](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7362)
 
 Embed any external web app inside the nanobot WebUI — a live browser view (`nanobot-browser` noVNC), an n8n editor, or a monitoring dashboard — configured directly under **Settings → External apps**.
 
-**Upstream status:** community add-on (pure WebUI presentation layer).
+**Upstream status:** proposed in [HKUDS/nanobot#7362](https://github.com/HKUDS/nanobot/issues/7362).
 
 ## What it does
 
@@ -19,7 +19,7 @@ Embed any external web app inside the nanobot WebUI — a live browser view (`na
 
 ## Install
 
-This add-on is a **patch series** (2 commits).
+This add-on is a **patch series** (3 commits).
 
 | | |
 |---|---|

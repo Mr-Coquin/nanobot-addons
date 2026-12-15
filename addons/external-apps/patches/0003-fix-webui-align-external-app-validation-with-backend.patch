@@ -1,0 +1,121 @@
+From e82e045211acab18ae21f3812e11391c0c89d083 Mon Sep 17 00:00:00 2001
+From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 15:12:50 +0200
+Subject: [PATCH 3/3] fix(webui): align external app validation with backend
+
+Reject malformed URLs and invalid ports consistently in the settings UI and config schema, and count app names by Unicode code point.
+---
+ nanobot/config/schema.py                            |  4 ++++
+ tests/webui/test_external_apps_settings.py          |  2 ++
+ .../settings/system/ExternalAppsSettings.tsx        |  3 ++-
+ webui/src/lib/external-apps.ts                      |  4 ++--
+ webui/src/tests/external-apps.test.tsx              | 13 ++++++++++++-
+ 5 files changed, 22 insertions(+), 4 deletions(-)
+
+diff --git a/nanobot/config/schema.py b/nanobot/config/schema.py
+index f2f1865f7..aa660b9ba 100644
+--- a/nanobot/config/schema.py
++++ b/nanobot/config/schema.py
+@@ -451,6 +451,10 @@ class ExternalAppConfig(Base):
+             or any(char.isspace() for char in value)
+         ):
+             raise ValueError(f"url must be an absolute http(s) URL with a host, got {value!r}")
++        try:
++            url.port
++        except ValueError:
++            raise ValueError(f"url must use a valid port, got {value!r}") from None
+         return value
+ 
+ 
+diff --git a/tests/webui/test_external_apps_settings.py b/tests/webui/test_external_apps_settings.py
+index 2d30ad70b..2d0956512 100644
+--- a/tests/webui/test_external_apps_settings.py
++++ b/tests/webui/test_external_apps_settings.py
+@@ -45,6 +45,8 @@ def test_external_app_schema_accepts_http_and_https_urls() -> None:
+         "http://",
+         "https://bad host.com",
+         "https://example.com\nfoo",
++        "https://example.com:bad",
++        "https://example.com:99999",
+         "  ",
+     ],
+ )
+diff --git a/webui/src/components/settings/system/ExternalAppsSettings.tsx b/webui/src/components/settings/system/ExternalAppsSettings.tsx
+index 868869520..55314f9ab 100644
+--- a/webui/src/components/settings/system/ExternalAppsSettings.tsx
++++ b/webui/src/components/settings/system/ExternalAppsSettings.tsx
+@@ -15,6 +15,7 @@ import { updateExternalApps } from "@/lib/api";
+ import type { ApplySettingsPayload } from "@/components/settings/contracts";
+ import {
+   EXTERNAL_APP_MAX_COUNT,
++  EXTERNAL_APP_NAME_MAX_LENGTH,
+   externalAppNameError,
+   externalAppUrlError,
+   nextExternalAppId,
+@@ -196,7 +197,7 @@ export function ExternalAppsSettings({ settings, client, applyPayload }: Externa
+               placeholder={t("settings.externalApps.namePlaceholder", { defaultValue: "App name" })}
+               disabled={saving}
+               autoComplete="off"
+-              maxLength={120}
++              maxLength={EXTERNAL_APP_NAME_MAX_LENGTH * 2}
+               aria-invalid={Boolean(nameErrorMessage) || undefined}
+             />
+             {nameErrorMessage ? (
+diff --git a/webui/src/lib/external-apps.ts b/webui/src/lib/external-apps.ts
+index bf4a32843..4729ff9ae 100644
+--- a/webui/src/lib/external-apps.ts
++++ b/webui/src/lib/external-apps.ts
+@@ -6,7 +6,7 @@ export const EXTERNAL_APP_MAX_COUNT = 20;
+ /** Only absolute http(s) URLs with a host and no whitespace may be embedded or linked. */
+ export function isEmbeddableAppUrl(url: string): boolean {
+   const trimmed = url.trim();
+-  if (!trimmed || /\s/.test(trimmed)) return false;
++  if (!trimmed || /\s/.test(trimmed) || !/^https?:\/\/[^/?#\s\\]/i.test(trimmed)) return false;
+   try {
+     const parsed = new URL(trimmed);
+     return (parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.hostname);
+@@ -18,7 +18,7 @@ export function isEmbeddableAppUrl(url: string): boolean {
+ export function externalAppNameError(name: string): string | null {
+   const trimmed = name.trim();
+   if (!trimmed) return "required";
+-  if (trimmed.length > EXTERNAL_APP_NAME_MAX_LENGTH) return "tooLong";
++  if (Array.from(trimmed).length > EXTERNAL_APP_NAME_MAX_LENGTH) return "tooLong";
+   return null;
+ }
+ 
+diff --git a/webui/src/tests/external-apps.test.tsx b/webui/src/tests/external-apps.test.tsx
+index fb890d673..e484b4bb0 100644
+--- a/webui/src/tests/external-apps.test.tsx
++++ b/webui/src/tests/external-apps.test.tsx
+@@ -3,7 +3,11 @@ import userEvent from "@testing-library/user-event";
+ import { afterEach, describe, expect, it, vi } from "vitest";
+ 
+ import { ExternalAppsPanel } from "@/components/ExternalAppsPanel";
+-import { isEmbeddableAppUrl, nextExternalAppId } from "@/lib/external-apps";
++import {
++  externalAppNameError,
++  isEmbeddableAppUrl,
++  nextExternalAppId,
++} from "@/lib/external-apps";
+ import type { ExternalAppConfig, SettingsPayload } from "@/lib/types";
+ import {
+   installSettingsViewTestHooks,
+@@ -152,8 +156,15 @@ describe("Settings external apps section", () => {
+     expect(nextExternalAppId("Grafana", ["grafana", "grafana-2"])).toBe("grafana-3");
+     expect(nextExternalAppId("???", [])).toBe("app");
+     expect(isEmbeddableAppUrl("https://example.com/path")).toBe(true);
++    expect(isEmbeddableAppUrl("https:/example.com")).toBe(false);
++    expect(isEmbeddableAppUrl("https:example.com")).toBe(false);
++    expect(isEmbeddableAppUrl("http:///example.com")).toBe(false);
++    expect(isEmbeddableAppUrl("https://example.com:bad")).toBe(false);
++    expect(isEmbeddableAppUrl("https://example.com:99999")).toBe(false);
+     expect(isEmbeddableAppUrl("https://bad host.com")).toBe(false);
+     expect(isEmbeddableAppUrl("https://example.com\nfoo")).toBe(false);
++    expect(externalAppNameError("😀".repeat(80))).toBeNull();
++    expect(externalAppNameError("😀".repeat(81))).toBe("tooLong");
+   });
+ });
+ 
+-- 
+2.55.0.windows.5
+
