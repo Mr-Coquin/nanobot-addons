@@ -1,0 +1,574 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Browser</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f6f7f9;
+      --bar: #ffffff;
+      --border: rgba(15, 23, 42, 0.1);
+      --text: #111827;
+      --muted: #6b7280;
+      --input: #f1f3f5;
+      --hover: rgba(15, 23, 42, 0.06);
+      --active-tab: #ffffff;
+      --tab-idle: rgba(15, 23, 42, 0.04);
+      --ok: #10b981;
+      --warn: #f59e0b;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #141518;
+        --bar: #1b1d22;
+        --border: rgba(255, 255, 255, 0.1);
+        --text: #eceef2;
+        --muted: #9ca3af;
+        --input: #252830;
+        --hover: rgba(255, 255, 255, 0.08);
+        --active-tab: #262932;
+        --tab-idle: rgba(255, 255, 255, 0.03);
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      user-select: none;
+    }
+    .app {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+    }
+    .tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      height: 32px;
+      padding: 4px 8px 0;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+    .tabs::-webkit-scrollbar { display: none; }
+    .tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 26px;
+      max-width: 180px;
+      min-width: 80px;
+      padding: 0 8px;
+      border: 1px solid transparent;
+      border-bottom: none;
+      border-radius: 7px 7px 0 0;
+      background: var(--tab-idle);
+      color: var(--muted);
+      font-size: 12px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .tab.active {
+      background: var(--active-tab);
+      color: var(--text);
+      border-color: var(--border);
+    }
+    .tab-title {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+      text-align: left;
+    }
+    .tab-close {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 16px;
+      height: 16px;
+      border-radius: 4px;
+      border: none;
+      background: transparent;
+      color: inherit;
+      font-size: 13px;
+      line-height: 1;
+      cursor: pointer;
+      opacity: 0.7;
+    }
+    .tab-close:hover { background: var(--hover); opacity: 1; }
+    .new-tab {
+      width: 24px;
+      height: 24px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 16px;
+      line-height: 1;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .new-tab:hover { background: var(--hover); color: var(--text); }
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      height: 40px;
+      padding: 0 8px;
+      background: var(--bar);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      border: none;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .nav-btn:hover { background: var(--hover); color: var(--text); }
+    .url-form {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+    }
+    .url-input {
+      width: 100%;
+      height: 28px;
+      padding: 0 12px;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      background: var(--input);
+      color: var(--text);
+      font-size: 12px;
+      outline: none;
+      user-select: text;
+    }
+    .url-input:focus {
+      border-color: rgba(59, 130, 246, 0.55);
+      background: var(--bar);
+    }
+    .mode-btn {
+      height: 24px;
+      padding: 0 7px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .mode-btn:hover { background: var(--hover); color: var(--text); }
+    .mode-btn.desktop { color: var(--text); border-color: rgba(59, 130, 246, 0.55); }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--warn);
+      flex-shrink: 0;
+      margin: 0 4px;
+    }
+    .status-dot.connected { background: var(--ok); }
+    .stage {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #ffffff;
+      overflow: hidden;
+    }
+    canvas {
+      display: block;
+      outline: none;
+      cursor: default;
+    }
+    .overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(17, 24, 39, 0.55);
+      color: #ffffff;
+      font-size: 13px;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 160ms ease;
+    }
+    .overlay.visible { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="tabs" id="tabsBar">
+      <button type="button" class="new-tab" id="newTabBtn" title="New tab">+</button>
+    </div>
+    <div class="toolbar">
+      <button type="button" class="nav-btn" id="backBtn" title="Back" aria-label="Back">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+      </button>
+      <button type="button" class="nav-btn" id="fwdBtn" title="Forward" aria-label="Forward">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+      </button>
+      <button type="button" class="nav-btn" id="reloadBtn" title="Reload" aria-label="Reload">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+      </button>
+      <form class="url-form" id="urlForm">
+        <input class="url-input" id="urlInput" type="text" spellcheck="false" autocomplete="off" placeholder="Введите адрес или поисковый запрос" aria-label="Address bar" />
+      </form>
+      <button type="button" class="mode-btn" id="modeBtn" title="Toggle Auto (1:1 panel width) / 1280px desktop width">Auto</button>
+      <span class="status-dot" id="statusDot" title="Disconnected"></span>
+    </div>
+    <div class="stage" id="stage">
+      <canvas id="screen" tabindex="0"></canvas>
+      <div class="overlay visible" id="overlay">Подключение браузера nanobot…</div>
+    </div>
+  </div>
+  <script>
+    const tabsBar = document.getElementById("tabsBar");
+    const newTabBtn = document.getElementById("newTabBtn");
+    const backBtn = document.getElementById("backBtn");
+    const fwdBtn = document.getElementById("fwdBtn");
+    const reloadBtn = document.getElementById("reloadBtn");
+    const urlForm = document.getElementById("urlForm");
+    const urlInput = document.getElementById("urlInput");
+    const modeBtn = document.getElementById("modeBtn");
+    const statusDot = document.getElementById("statusDot");
+    const stage = document.getElementById("stage");
+    const canvas = document.getElementById("screen");
+    const ctx = canvas.getContext("2d");
+    const overlay = document.getElementById("overlay");
+
+    let ws = null;
+    let reconnectTimer = null;
+    let frameSize = { width: 1280, height: 800 };
+    let viewMode = "fit";
+    let pendingDraw = false;
+    let latestSrc = null;
+
+    function fitCanvasLayout() {
+      const rect = stage.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1 || frameSize.width < 1 || frameSize.height < 1) return;
+      const scale = Math.min(rect.width / frameSize.width, rect.height / frameSize.height);
+      canvas.style.width = `${Math.max(1, Math.round(frameSize.width * scale))}px`;
+      canvas.style.height = `${Math.max(1, Math.round(frameSize.height * scale))}px`;
+    }
+
+    function updateModeButton() {
+      modeBtn.textContent = viewMode === "desktop" ? "1280" : "Auto";
+      modeBtn.classList.toggle("desktop", viewMode === "desktop");
+    }
+
+    function wsUrl() {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      return `${proto}//${location.host}/ws`;
+    }
+
+    function send(payload) {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(payload));
+      }
+    }
+
+    function sendSize(force = false) {
+      if (document.hidden && !force) return;
+      const rect = stage.getBoundingClientRect();
+      if (rect.width >= 50 && rect.height >= 50) {
+        send({
+          type: "resize",
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+          mode: viewMode,
+          visible: !document.hidden,
+          force,
+        });
+      }
+      fitCanvasLayout();
+    }
+
+    function sendFocus() {
+      if (document.hidden) return;
+      const rect = stage.getBoundingClientRect();
+      const payload = {
+        type: "focus",
+        mode: viewMode,
+        visible: !document.hidden,
+      };
+      if (rect.width >= 50 && rect.height >= 50) {
+        payload.width = Math.round(rect.width);
+        payload.height = Math.round(rect.height);
+      }
+      send(payload);
+      fitCanvasLayout();
+    }
+
+    function renderTabs(tabs, activeId) {
+      for (const el of Array.from(tabsBar.querySelectorAll(".tab"))) {
+        el.remove();
+      }
+      for (const tab of tabs || []) {
+        const btn = document.createElement("div");
+        btn.className = "tab" + (tab.id === activeId ? " active" : "");
+        btn.title = tab.url || tab.title || "";
+        btn.addEventListener("click", () => send({ type: "selectTab", id: tab.id }));
+
+        const label = document.createElement("span");
+        label.className = "tab-title";
+        label.textContent = tab.title || tab.url || "New Tab";
+        btn.appendChild(label);
+
+        const close = document.createElement("button");
+        close.type = "button";
+        close.className = "tab-close";
+        close.textContent = "×";
+        close.title = "Close tab";
+        close.addEventListener("click", (e) => {
+          e.stopPropagation();
+          send({ type: "closeTab", id: tab.id });
+        });
+        btn.appendChild(close);
+        tabsBar.insertBefore(btn, newTabBtn);
+      }
+    }
+
+    function drawNextFrame() {
+      if (!latestSrc || pendingDraw) return;
+      pendingDraw = true;
+      const src = latestSrc;
+      latestSrc = null;
+      const img = new Image();
+      img.onload = () => {
+        if (canvas.width !== img.naturalWidth || canvas.height !== img.naturalHeight) {
+          canvas.width = img.naturalWidth;
+          canvas.height = img.naturalHeight;
+        }
+        frameSize = { width: img.naturalWidth, height: img.naturalHeight };
+        fitCanvasLayout();
+        ctx.drawImage(img, 0, 0);
+        pendingDraw = false;
+        overlay.classList.remove("visible");
+        if (latestSrc) drawNextFrame();
+      };
+      img.onerror = () => {
+        pendingDraw = false;
+      };
+      img.src = "data:image/jpeg;base64," + src;
+    }
+
+    function connect() {
+      clearTimeout(reconnectTimer);
+      statusDot.classList.remove("connected");
+      statusDot.title = "Connecting";
+      overlay.classList.add("visible");
+
+      const sock = new WebSocket(wsUrl());
+      ws = sock;
+
+      sock.addEventListener("open", () => {
+        statusDot.classList.add("connected");
+        statusDot.title = "Connected";
+        if (!document.hidden) sendFocus();
+        else sendSize(false);
+      });
+
+      sock.addEventListener("message", (event) => {
+        let msg;
+        try {
+          msg = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (msg.type === "frame" && msg.data) {
+          frameSize = { width: msg.width || frameSize.width, height: msg.height || frameSize.height };
+          latestSrc = msg.data;
+          drawNextFrame();
+        } else if (msg.type === "state") {
+          if (msg.mode === "fit" || msg.mode === "desktop") {
+            viewMode = msg.mode;
+            updateModeButton();
+          }
+          if (msg.viewport) {
+            frameSize = msg.viewport;
+            fitCanvasLayout();
+          }
+          renderTabs(msg.tabs, msg.activeId);
+          if (document.activeElement !== urlInput && typeof msg.url === "string") {
+            urlInput.value = msg.url || "";
+          }
+        }
+      });
+
+      sock.addEventListener("close", () => {
+        statusDot.classList.remove("connected");
+        statusDot.title = "Disconnected";
+        overlay.classList.add("visible");
+        reconnectTimer = setTimeout(connect, 1200);
+      });
+    }
+
+    function coords(e) {
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = frameSize.width / Math.max(1, rect.width);
+      const scaleY = frameSize.height / Math.max(1, rect.height);
+      return {
+        x: Math.max(0, Math.min(frameSize.width - 1, Math.round((e.clientX - rect.left) * scaleX))),
+        y: Math.max(0, Math.min(frameSize.height - 1, Math.round((e.clientY - rect.top) * scaleY))),
+      };
+    }
+
+    function modifiersOf(e) {
+      let m = 0;
+      if (e.altKey) m |= 1;
+      if (e.ctrlKey) m |= 2;
+      if (e.metaKey) m |= 4;
+      if (e.shiftKey) m |= 8;
+      return m;
+    }
+
+    function cdpButton(btn) {
+      if (btn === 1) return "middle";
+      if (btn === 2) return "right";
+      return "left";
+    }
+
+    canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+    let lastMoveAt = 0;
+    canvas.addEventListener("mousemove", (e) => {
+      const now = performance.now();
+      if (now - lastMoveAt < 25) return;
+      lastMoveAt = now;
+      const p = coords(e);
+      send({ type: "mouse", eventType: "mouseMoved", x: p.x, y: p.y, buttons: e.buttons, modifiers: modifiersOf(e) });
+    });
+
+    canvas.addEventListener("mousedown", (e) => {
+      canvas.focus({ preventScroll: true });
+      const p = coords(e);
+      send({
+        type: "mouse",
+        eventType: "mousePressed",
+        x: p.x,
+        y: p.y,
+        button: cdpButton(e.button),
+        buttons: e.buttons,
+        clickCount: e.detail || 1,
+        modifiers: modifiersOf(e),
+      });
+    });
+
+    canvas.addEventListener("mouseup", (e) => {
+      const p = coords(e);
+      send({
+        type: "mouse",
+        eventType: "mouseReleased",
+        x: p.x,
+        y: p.y,
+        button: cdpButton(e.button),
+        buttons: e.buttons,
+        clickCount: e.detail || 1,
+        modifiers: modifiersOf(e),
+      });
+    });
+
+    canvas.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const p = coords(e);
+      send({
+        type: "mouse",
+        eventType: "mouseWheel",
+        x: p.x,
+        y: p.y,
+        deltaX: Math.round(e.deltaX),
+        deltaY: Math.round(e.deltaY),
+        modifiers: modifiersOf(e),
+      });
+    }, { passive: false });
+
+    const SPECIAL_KEYS = new Map([
+      ["Backspace", 8], ["Tab", 9], ["Enter", 13], ["Escape", 27],
+      ["PageUp", 33], ["PageDown", 34], ["End", 35], ["Home", 36],
+      ["ArrowLeft", 37], ["ArrowUp", 38], ["ArrowRight", 39], ["ArrowDown", 40],
+      ["Delete", 46],
+    ]);
+
+    canvas.addEventListener("keydown", (e) => {
+      const mod = modifiersOf(e);
+      const ctrlOrMeta = (e.ctrlKey || e.metaKey) && !e.altKey;
+      if (ctrlOrMeta && e.key.toLowerCase() === "v") {
+        // Let the paste event deliver clipboard text cleanly.
+        return;
+      }
+      e.preventDefault();
+      if (ctrlOrMeta) {
+        const lower = e.key.toLowerCase();
+        const cmdMap = { a: "selectAll", c: "copy", x: "cut", z: "undo" };
+        const commands = cmdMap[lower] ? [cmdMap[lower]] : undefined;
+        send({ type: "key", eventType: "rawKeyDown", key: e.key, code: e.code, keyCode: e.keyCode || 0, modifiers: mod, commands });
+        send({ type: "key", eventType: "keyUp", key: e.key, code: e.code, keyCode: e.keyCode || 0, modifiers: mod });
+        return;
+      }
+      if (SPECIAL_KEYS.has(e.key)) {
+        const kc = SPECIAL_KEYS.get(e.key);
+        send({ type: "key", eventType: "rawKeyDown", key: e.key, code: e.code, keyCode: kc, modifiers: mod });
+        send({ type: "key", eventType: "keyUp", key: e.key, code: e.code, keyCode: kc, modifiers: mod });
+        return;
+      }
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) {
+        send({ type: "insertText", text: e.key });
+      }
+    });
+
+    canvas.addEventListener("paste", (e) => {
+      e.preventDefault();
+      const text = e.clipboardData?.getData("text/plain");
+      if (text) send({ type: "insertText", text });
+    });
+
+    urlForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      send({ type: "navigate", url: urlInput.value });
+      canvas.focus({ preventScroll: true });
+    });
+
+    backBtn.addEventListener("click", () => send({ type: "back" }));
+    fwdBtn.addEventListener("click", () => send({ type: "forward" }));
+    reloadBtn.addEventListener("click", () => send({ type: "reload" }));
+    newTabBtn.addEventListener("click", () => send({ type: "newTab" }));
+    modeBtn.addEventListener("click", () => {
+      viewMode = viewMode === "fit" ? "desktop" : "fit";
+      updateModeButton();
+      sendSize(true);
+    });
+
+    window.addEventListener("focus", () => sendFocus());
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) sendFocus();
+    });
+    document.querySelector(".toolbar")?.addEventListener("mousedown", () => sendFocus());
+
+    new ResizeObserver(() => sendSize(false)).observe(stage);
+    connect();
+  </script>
+</body>
+</html>

@@ -1,0 +1,206 @@
+From 9db5b1dc97195b8f4af5f1218194a5c5292f9d3e Mon Sep 17 00:00:00 2001
+From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 21:11:27 +0200
+Subject: [PATCH 4/4] fix(webui): keep side panels full-height on welcome view
+ and reliable on reopen
+
+---
+ webui/src/components/thread/ThreadShell.tsx |  43 ++++++--
+ webui/src/tests/thread-shell.test.tsx       | 104 ++++++++++++++++++++
+ 2 files changed, 140 insertions(+), 7 deletions(-)
+
+diff --git a/webui/src/components/thread/ThreadShell.tsx b/webui/src/components/thread/ThreadShell.tsx
+index 23a41007c..f46e21125 100644
+--- a/webui/src/components/thread/ThreadShell.tsx
++++ b/webui/src/components/thread/ThreadShell.tsx
+@@ -596,20 +596,44 @@ function ThreadShellContent({
+   const [conversationElement, setConversationElement] = useState<HTMLDivElement | null>(null);
+   const [composerSurface, setComposerSurface] = useState<HTMLDivElement | null>(null);
+   const alignSidebar = useCallback(() => {
+-    if (!sidebarOpen || !inlineComposer || !contextSidebarHost || !composerSurface) return;
++    if (!contextSidebarHost) return;
++    if (!sidebarOpen || !inlineComposer || !composerSurface || !composerSurface.isConnected) {
++      contextSidebarHost.style.removeProperty("--sidebar-bottom-inset");
++      return;
++    }
++    const hostRect = contextSidebarHost.getBoundingClientRect();
++    const composerRect = composerSurface.getBoundingClientRect();
+     // Metadata can wrap below the input card. The viewport also reports grid
+     // movement, which changes the surface's position without resizing it.
+-    const inset = contextSidebarHost.getBoundingClientRect().bottom - composerSurface.getBoundingClientRect().bottom;
++    const inset = hostRect.bottom - composerRect.bottom;
++    if (
++      hostRect.height <= 0
++      || composerRect.height <= 0
++      || inset < 0
++      || inset > Math.min(200, hostRect.height * 0.25)
++    ) {
++      contextSidebarHost.style.removeProperty("--sidebar-bottom-inset");
++      return;
++    }
+     contextSidebarHost.style.setProperty("--sidebar-bottom-inset", `${Math.max(0, inset)}px`);
+   }, [contextSidebarHost, composerSurface, sidebarOpen, inlineComposer]);
+   useLayoutEffect(() => {
+-    if (!sidebarOpen || !inlineComposer || !contextSidebarHost || !composerSurface) return;
++    if (!contextSidebarHost) return;
++    if (!sidebarOpen || !inlineComposer || !composerSurface) {
++      contextSidebarHost.style.removeProperty("--sidebar-bottom-inset");
++      return;
++    }
+     alignSidebar();
++    const rafId = typeof window !== "undefined" ? window.requestAnimationFrame(alignSidebar) : 0;
+     const observer = new ResizeObserver(alignSidebar);
+     observer.observe(contextSidebarHost);
+     observer.observe(composerMount);
+     observer.observe(composerSurface);
+-    return () => observer.disconnect();
++    return () => {
++      if (rafId && typeof window !== "undefined") window.cancelAnimationFrame(rafId);
++      observer.disconnect();
++      contextSidebarHost.style.removeProperty("--sidebar-bottom-inset");
++    };
+   }, [alignSidebar, contextSidebarHost, sidebarOpen, inlineComposer, composerDestination, composerMount, composerSurface]);
+   const filePreviewCloseTimerRef = useRef<number | null>(null);
+   const pendingFirstRef = useRef<OpeningMessage | null>(null);
+@@ -1421,9 +1445,10 @@ function ThreadShellContent({
+       closeExternalApps();
+       return;
+     }
+-    handleCloseFilePreview();
++    cancelPreviewClose();
++    closePreview();
+     openExternalApps();
+-  }, [closeExternalApps, externalAppsVisible, handleCloseFilePreview, openExternalApps]);
++  }, [cancelPreviewClose, closeExternalApps, closePreview, externalAppsVisible, openExternalApps]);
+ 
+   useEffect(() => {
+     if (configuredApps.length === 0) {
+@@ -1745,10 +1770,14 @@ function ThreadShellContent({
+         type="button"
+         variant="ghost"
+         size="icon"
++        data-testid="external-apps-toggle"
+         aria-label={t("externalAppsPanel.title")}
+         aria-pressed={externalAppsVisible}
+         onClick={toggleExternalApps}
+-        className="host-no-drag h-8 w-8 shrink-0 rounded-control text-muted-foreground hover:text-foreground"
++        className={cn(
++          "host-no-drag h-8 w-8 shrink-0 rounded-control text-muted-foreground hover:text-foreground",
++          externalAppsVisible && "bg-foreground/[0.08] text-foreground dark:bg-white/[0.12]",
++        )}
+       >
+         <ExternalLink className="h-4 w-4" aria-hidden />
+       </Button>
+diff --git a/webui/src/tests/thread-shell.test.tsx b/webui/src/tests/thread-shell.test.tsx
+index 60cb665c6..d1e4e785b 100644
+--- a/webui/src/tests/thread-shell.test.tsx
++++ b/webui/src/tests/thread-shell.test.tsx
+@@ -5036,4 +5036,108 @@ describe("ThreadShell", () => {
+     expect(trigger).toHaveAttribute("aria-pressed", "false");
+   });
+ 
++  it("keeps the External apps panel full-height on the welcome view and reopens reliably after closing", async () => {
++    const client = makeClient();
++    const baseSettings = modelSettings("test-model", "deepseek");
++    let composerCollapsed = false;
++    const geometry = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
++      if (this.classList.contains("thread-preview-layout")) {
++        return DOMRect.fromRect({ x: 0, y: 0, width: 1200, height: 900 });
++      }
++      if (this.classList.contains("thread-composer-surface")) {
++        if (composerCollapsed) return DOMRect.fromRect({ x: 0, y: 0, width: 600, height: 0 });
++        if (this.closest('[data-layout="hero"]')) return DOMRect.fromRect({ x: 200, y: 400, width: 600, height: 120 });
++        return DOMRect.fromRect({ x: 200, y: 800, width: 600, height: 80 });
++      }
++      return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
++    });
++    try {
++      render(wrap(client, <ThreadShell
++        session={null}
++        title="nanobot"
++        onToggleSidebar={() => {}}
++        settingsSnapshot={{
++          ...baseSettings,
++          external_apps: [{ id: "browser", name: "Browser", url: "https://dash.example.com" }],
++        }}
++      />));
++      const trigger = await screen.findByTestId("external-apps-toggle");
++      const host = document.querySelector(".thread-preview-layout") as HTMLElement;
++      expect(host).toBeTruthy();
++
++      // Opening on #/new (hero layout) must NOT shrink panel height via --sidebar-bottom-inset.
++      fireEvent.click(trigger);
++      expect(await screen.findByTestId("external-apps-panel")).toBeVisible();
++      expect(trigger).toHaveAttribute("aria-pressed", "true");
++      expect(host.style.getPropertyValue("--sidebar-bottom-inset")).toBe("");
++
++      // Closing via panel Close button and reopening (even with transient 0-height composer) works cleanly.
++      fireEvent.click(screen.getByRole("button", { name: "Close external apps" }));
++      await waitFor(() => expect(trigger).toHaveAttribute("aria-pressed", "false"));
++      expect(host.style.getPropertyValue("--sidebar-bottom-inset")).toBe("");
++
++      composerCollapsed = true;
++      fireEvent.click(trigger);
++      expect(await screen.findByTestId("external-apps-panel")).toBeVisible();
++      expect(trigger).toHaveAttribute("aria-pressed", "true");
++      expect(host.style.getPropertyValue("--sidebar-bottom-inset")).toBe("");
++
++      composerCollapsed = false;
++      fireEvent.click(screen.getByRole("button", { name: "Close external apps" }));
++      await waitFor(() => expect(trigger).toHaveAttribute("aria-pressed", "false"));
++      fireEvent.click(trigger);
++      expect(await screen.findByTestId("external-apps-panel")).toBeVisible();
++    } finally {
++      geometry.mockRestore();
++      await resetThreadSubtest();
++    }
++  });
++
++  it("opens External apps immediately when replacing an open file preview", async () => {
++    await preloadMarkdownText();
++    const client = makeClient();
++    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
++      const url = String(input);
++      if (url.includes("websocket%3Aext-preview-switch/webui-thread")) {
++        return Promise.resolve(httpJson(transcriptFromSimpleMessages([
++          { role: "assistant", content: "See `reports/notes.md`" },
++        ])));
++      }
++      if (url.includes("probe=1")) return Promise.resolve(httpJson({ available: true }));
++      if (url.includes("/file-preview?")) {
++        return Promise.resolve(httpJson({
++          path: "/workspace/reports/notes.md",
++          display_path: "reports/notes.md",
++          project_path: "/workspace",
++          size: 7,
++          language: "markdown",
++          content: "# Notes",
++          truncated: false,
++        }));
++      }
++      return Promise.resolve({ ok: false, status: 404, json: async () => ({}) } as Response);
++    }));
++    const baseSettings = modelSettings("test-model", "deepseek");
++    render(wrap(client, <ThreadShell
++      session={session("ext-preview-switch")}
++      title="Switch preview"
++      onToggleSidebar={() => {}}
++      settingsSnapshot={{
++        ...baseSettings,
++        external_apps: [{ id: "browser", name: "Browser", url: "https://dash.example.com" }],
++      }}
++    />));
++    const fileRef = await screen.findByTestId("inline-file-path");
++    await waitFor(() => expect(fileRef).toHaveAttribute("role", "button"));
++    fireEvent.click(fileRef);
++    expect(await screen.findByTestId("preview-pane")).toBeInTheDocument();
++
++    const trigger = await screen.findByTestId("external-apps-toggle");
++    fireEvent.click(trigger);
++    expect(await screen.findByTestId("external-apps-panel")).toBeVisible();
++    expect(trigger).toHaveAttribute("aria-pressed", "true");
++    expect(screen.queryByTestId("preview-pane")).not.toBeInTheDocument();
++    await resetThreadSubtest();
++  });
++
+ });

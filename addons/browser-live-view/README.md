@@ -8,7 +8,8 @@ Watch the agent's browser live and take over when it needs you — logins, captc
 
 This add-on is available in two forms:
 
-- **Companion container (recommended, zero patches):** [`companion/`](companion/) runs Chromium + Playwright MCP (`@playwright/mcp@0.0.87`) over Streamable HTTP with noVNC in a separate container — nothing in nanobot changes. Pair it with [External apps](../external-apps/) to view it inside the WebUI.
+- **Companion container — CDP live view (recommended, zero patches):** [`companion-cdp/`](companion-cdp/) runs headless Chromium + Playwright MCP (`@playwright/mcp@0.0.87`) with a lightweight CDP WebSocket + `<canvas>` viewer and `/welcome` start page — no `Xvfb`, `x11vnc`, or noVNC needed. Pair it with [External apps](../external-apps/) to drive it inside the WebUI.
+- **Companion container — noVNC (zero patches):** [`companion/`](companion/) runs Chromium on `Xvfb` + `x11vnc` + noVNC (`@playwright/mcp@0.0.87`) over Streamable HTTP in a separate container — nothing in nanobot changes.
 - **Built-in patch series (8 commits):** [`patches/`](patches/) builds Chromium into the nanobot image and embeds a dedicated Browser panel directly in the WebUI.
 
 ## What it does
@@ -25,7 +26,8 @@ This add-on is available in two forms:
 
 ## Install (recommended: companion container)
 
-See [`companion/README.md`](companion/README.md) for the standalone `nanobot-browser` Docker setup (Streamable HTTP MCP + noVNC, no nanobot patches required).
+- For the lightweight CDP live view (no `Xvfb`/VNC, adaptive panel sizing, multi-client sync), see [`companion-cdp/README.md`](companion-cdp/README.md).
+- For the classic noVNC virtual-display setup, see [`companion/README.md`](companion/README.md).
 
 ## Install (alternative: built-in patch series)
 
@@ -93,7 +95,7 @@ See [docs/install-patches.md](../../docs/install-patches.md) for updating and ro
 
 ## Notes
 
-The maintainers prefer the browser and its live view outside the core ([#7216](https://github.com/HKUDS/nanobot/issues/7216)). The [`companion/`](companion/) container provides that zero-patch path alongside the [External apps](../external-apps/) add-on.
+The maintainers prefer the browser and its live view outside the core ([#7216](https://github.com/HKUDS/nanobot/issues/7216)). Both [`companion-cdp/`](companion-cdp/) and [`companion/`](companion/) provide zero-patch companion setups alongside the [External apps](../external-apps/) add-on.
 
 ## Uninstall
 

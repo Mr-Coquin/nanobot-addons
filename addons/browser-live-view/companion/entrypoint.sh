@@ -71,6 +71,7 @@ websockify_pid=$!
 log "noVNC live view on 0.0.0.0:${NOVNC_PORT}"
 
 mkdir -p /data/profile /data/output
+rm -f /data/profile/SingletonLock /data/profile/SingletonSocket /data/profile/SingletonCookie
 export DISPLAY=:99
 
 log "starting Playwright MCP on 0.0.0.0:${MCP_PORT}"

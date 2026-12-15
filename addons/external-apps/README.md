@@ -11,7 +11,7 @@ Embed any external web app inside the nanobot WebUI — a live browser view (`na
 - Adds a **Settings → External apps** page where you can add, edit and remove up to 20 pinned web apps (each with a name and an `http://` or `https://` URL), saved immediately to `config.json` without restarting the gateway.
 - Shows an **External apps** button in the chat header whenever at least one app is configured.
 - Opens a resizable side panel next to the chat with app-switcher tabs (keyboard accessible with `ArrowLeft` / `ArrowRight` / `Home` / `End`), an embedded `<iframe>`, **Reload**, **Open in new tab**, and **Close** controls.
-- Pairs cleanly with the [`nanobot-browser` companion container](../browser-live-view/companion/) (`http://127.0.0.1:6080/vnc.html` or your reverse-proxy `https://.../vnc.html`) so you can drive the agent's browser without leaving the WebUI.
+- Pairs cleanly with the [`nanobot-browser` companion container](../browser-live-view/companion-cdp/) (CDP live view) or [`companion/`](../browser-live-view/companion/) (noVNC) so you can drive the agent's browser without leaving the WebUI.
 
 ## Screenshots
 
@@ -19,7 +19,7 @@ Embed any external web app inside the nanobot WebUI — a live browser view (`na
 
 ## Install
 
-This add-on is a **patch series** (3 commits).
+This add-on is a **patch series** (4 commits).
 
 | | |
 |---|---|

@@ -1,7 +1,7 @@
 From e82e045211acab18ae21f3812e11391c0c89d083 Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 15:12:50 +0200
-Subject: [PATCH 3/3] fix(webui): align external app validation with backend
+Subject: [PATCH 3/4] fix(webui): align external app validation with backend
 
 Reject malformed URLs and invalid ports consistently in the settings UI and config schema, and count app names by Unicode code point.
 ---
@@ -116,6 +116,3 @@ index fb890d673..e484b4bb0 100644
    });
  });
  
--- 
-2.55.0.windows.5
-

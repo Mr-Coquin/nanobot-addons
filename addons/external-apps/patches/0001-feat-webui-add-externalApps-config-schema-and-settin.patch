@@ -1,7 +1,7 @@
 From 6fa14c3cd0a00b63ab1e4b44503033a3a65fee80 Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 13:43:41 +0200
-Subject: [PATCH 1/3] feat(webui): add externalApps config schema and settings
+Subject: [PATCH 1/4] feat(webui): add externalApps config schema and settings
  API
 
 ---
@@ -525,6 +525,3 @@ index f1219c898..2c3e4c6ac 100644
  
  
  def test_system_domain_validates_channel_field_values() -> None:
--- 
-2.55.0.windows.5
-
