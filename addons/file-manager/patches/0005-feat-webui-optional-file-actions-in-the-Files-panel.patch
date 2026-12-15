@@ -1,4 +1,4 @@
-From 72d85afdbd3273e5c264bf04fe1f72b0368c4b42 Mon Sep 17 00:00:00 2001
+From 30aa52f173447c755e8309904f95ffa244c6cbe2 Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 23:11:21 +0200
 Subject: [PATCH 5/5] feat(webui): optional file actions in the Files panel
@@ -46,7 +46,7 @@ The switches live in channels.websocket.filesActions and are edited in Settings 
  create mode 100644 webui/src/components/settings/capabilities/FileActionsSettings.tsx
 
 diff --git a/nanobot/channels/websocket/runtime.py b/nanobot/channels/websocket/runtime.py
-index daf08f0d0..8b903cc44 100644
+index 99fc198de..710ce6f0a 100644
 --- a/nanobot/channels/websocket/runtime.py
 +++ b/nanobot/channels/websocket/runtime.py
 @@ -44,6 +44,7 @@ from nanobot.webui.http_utils import (
@@ -605,7 +605,7 @@ index be925bf7f..435b246e6 100644
 +    finally:
 +        await client.close()
 diff --git a/nanobot/webui/gateway_services.py b/nanobot/webui/gateway_services.py
-index 001c6f24c..6cf9cbb05 100644
+index 37fc72afd..330f40811 100644
 --- a/nanobot/webui/gateway_services.py
 +++ b/nanobot/webui/gateway_services.py
 @@ -11,6 +11,7 @@ from nanobot.agent.tools.mcp_metadata import MCPRuntimeSnapshot
@@ -624,7 +624,7 @@ index 001c6f24c..6cf9cbb05 100644
  from nanobot.webui.workspace_files_http import WorkspaceFilesHTTP
  from nanobot.webui.workspaces import WebUIWorkspaceController
  from nanobot.webui.ws_http import GatewayHTTPHandler
-@@ -125,6 +127,14 @@ def build_gateway_services(
+@@ -126,6 +128,14 @@ def build_gateway_services(
          config = settings.config.load()
          return config.network.resolve_proxy(config.tools.web.use_proxy)
  
@@ -639,7 +639,7 @@ index 001c6f24c..6cf9cbb05 100644
      tokens = GatewayTokenStore()
      ingress = DEFAULT_WEBUI_INGRESS_POLICY
      minimum_frame_bytes = ingress.minimum_full_policy_frame_bytes()
-@@ -169,6 +179,7 @@ def build_gateway_services(
+@@ -170,6 +180,7 @@ def build_gateway_services(
          workspaces=workspaces,
          settings=settings,
          skills_workspace_path=workspace_path,
@@ -647,7 +647,7 @@ index 001c6f24c..6cf9cbb05 100644
          disabled_skills=disabled_skills,
          automation_routes=WebUIAutomationRoutes(
              session_manager=session_manager,
-@@ -200,7 +211,9 @@ def build_gateway_services(
+@@ -201,7 +212,9 @@ def build_gateway_services(
          tokens=tokens,
          media=media,
          uploads=uploads,
@@ -771,7 +771,7 @@ index 238a97e1c..984cbbbff 100644
          if mutation is None:
              return SettingsRouteResult.failure(404, "unknown settings action")
 diff --git a/nanobot/webui/settings_routes.py b/nanobot/webui/settings_routes.py
-index 7f20a7ffa..cb1c94ce9 100644
+index b8687f2ed..ccd7ca553 100644
 --- a/nanobot/webui/settings_routes.py
 +++ b/nanobot/webui/settings_routes.py
 @@ -58,6 +58,7 @@ from nanobot.webui.settings_api import (
@@ -790,7 +790,7 @@ index 7f20a7ffa..cb1c94ce9 100644
      "/api/settings/sandbox/check": _SettingsRoute("system", "sandbox-check", "settings.sandbox.check"),
      "/api/settings/runtime-config/update": _SettingsRoute("system", "runtime-config-update", "settings.runtime_config.update"),
      "/api/settings/cli-apps": _SettingsRoute("system", "cli-list"),
-@@ -477,6 +479,7 @@ class WebUISettingsRouter:
+@@ -478,6 +480,7 @@ class WebUISettingsRouter:
              update_image=update_image_generation_settings,
              update_transcription=update_transcription_settings,
              update_network=update_network_safety_settings,
@@ -1591,10 +1591,10 @@ index af0c4f2f0..1c1f2c698 100644
 +            return web.json_response({"error": "the action failed"}, status=500)
 +        return web.json_response(result)
 diff --git a/nanobot/webui/ws_http.py b/nanobot/webui/ws_http.py
-index 140bf7cfc..a2019f42d 100644
+index cf55240b2..757d05058 100644
 --- a/nanobot/webui/ws_http.py
 +++ b/nanobot/webui/ws_http.py
-@@ -154,9 +154,12 @@ from nanobot.webui.transcript import (
+@@ -151,9 +151,12 @@ from nanobot.webui.transcript import (
  )
  from nanobot.webui.workspace_browser import browse_workspace_directories, workspace_locations
  from nanobot.webui.workspace_files import (
@@ -1607,15 +1607,15 @@ index 140bf7cfc..a2019f42d 100644
      workspace_files_listing,
      workspace_files_search,
  )
-@@ -236,6 +239,7 @@ _SESSION_FILE_PREVIEW_RE = re.compile(r"^/api/sessions/([^/]+)/file-preview$")
+@@ -233,6 +236,7 @@ _SESSION_FILE_PREVIEW_RE = re.compile(r"^/api/sessions/([^/]+)/file-preview$")
  _SESSION_FILES_RE = re.compile(r"^/api/sessions/([^/]+)/files$")
  _SESSION_FILES_SEARCH_RE = re.compile(r"^/api/sessions/([^/]+)/files/search$")
  _SESSION_FILE_DOWNLOAD_RE = re.compile(r"^/api/sessions/([^/]+)/files/download$")
 +_SESSION_FILE_CONTENT_RE = re.compile(r"^/api/sessions/([^/]+)/files/content$")
  _SESSION_AUTOMATIONS_RE = re.compile(r"^/api/sessions/([^/]+)/automations$")
- _SESSION_SUBAGENT_THREAD_RE = re.compile(r"/api/sessions/([^/]+)/subagents/([^/]+)/webui-thread")
- _SESSION_SUBAGENTS_RE = re.compile(r"/api/sessions/([^/]+)/subagents")
-@@ -411,6 +415,7 @@ class GatewayHTTPHandler:
+ _SESSION_SUBAGENT_THREAD_RE = re.compile(r"^/api/sessions/([^/]+)/subagents/([^/]+)/webui-thread$")
+ _SESSION_SUBAGENTS_RE = re.compile(r"^/api/sessions/([^/]+)/subagents$")
+@@ -408,6 +412,7 @@ class GatewayHTTPHandler:
          workspaces: WebUIWorkspaceController,
          settings: WebUISettingsServices,
          skills_workspace_path: Path,
@@ -1623,7 +1623,7 @@ index 140bf7cfc..a2019f42d 100644
          disabled_skills: set[str] | None = None,
          automation_routes: WebUIAutomationRoutes,
          channel_feature_action: Callable[..., Any] | None = None,
-@@ -439,6 +444,7 @@ class GatewayHTTPHandler:
+@@ -436,6 +441,7 @@ class GatewayHTTPHandler:
          self.ingress = ingress
          self.workspaces = workspaces
          self.settings = settings
@@ -1631,7 +1631,7 @@ index 140bf7cfc..a2019f42d 100644
          from nanobot.webui.remote_instances import RemoteInstances
  
          self.remote_instances = RemoteInstances(
-@@ -879,6 +885,10 @@ class GatewayHTTPHandler:
+@@ -881,6 +887,10 @@ class GatewayHTTPHandler:
          if m:
              return await asyncio.to_thread(self._handle_workspace_file_download, request, m.group(1))
  
@@ -1642,7 +1642,7 @@ index 140bf7cfc..a2019f42d 100644
          m = _SESSION_AUTOMATIONS_RE.match(got)
          if m:
              return await asyncio.to_thread(self._handle_session_automations, request, m.group(1))
-@@ -1491,6 +1501,7 @@ class GatewayHTTPHandler:
+@@ -1432,6 +1442,7 @@ class GatewayHTTPHandler:
                  _query_first(query, "path") or "",
                  scope=scope,
                  show_hidden=_query_first(query, "hidden") == "1",
@@ -1650,7 +1650,7 @@ index 140bf7cfc..a2019f42d 100644
              )
          except WorkspaceFilesError as e:
              return _http_error(e.status, e.message)
-@@ -1540,6 +1551,22 @@ class GatewayHTTPHandler:
+@@ -1481,6 +1492,22 @@ class GatewayHTTPHandler:
              ],
          )
  
@@ -1674,10 +1674,10 @@ index 140bf7cfc..a2019f42d 100644
          decoded_key = self._authorize_websocket_session(request, key)
          if isinstance(decoded_key, Response):
 diff --git a/tests/channels/test_channel_setup.py b/tests/channels/test_channel_setup.py
-index f778703b6..23c2c42b6 100644
+index aab490a42..dbb9d5868 100644
 --- a/tests/channels/test_channel_setup.py
 +++ b/tests/channels/test_channel_setup.py
-@@ -41,6 +41,12 @@ INTERNAL_CHANNEL_FIELDS = {
+@@ -40,6 +40,12 @@ INTERNAL_CHANNEL_FIELDS = {
      "whatsapp": {"databasePath", "lidMappings"},
      "websocket": {
          "allowFrom",
@@ -2331,7 +2331,7 @@ index 3b4dde9b2..fba6b5122 100644
    );
  }
 diff --git a/webui/src/components/settings/SettingsPage.tsx b/webui/src/components/settings/SettingsPage.tsx
-index 716c2a1b4..2d9ef2512 100644
+index d1b8d8519..15f56eb13 100644
 --- a/webui/src/components/settings/SettingsPage.tsx
 +++ b/webui/src/components/settings/SettingsPage.tsx
 @@ -16,6 +16,7 @@ import { SettingsSectionSkeleton } from "@/components/settings/shared/SettingsSe
@@ -2753,7 +2753,7 @@ index 4085ac093..97033cb7f 100644
      imageGenerationDirty,
      loading,
 diff --git a/webui/src/i18n/locales/en/common.json b/webui/src/i18n/locales/en/common.json
-index b92caf17f..af89d7758 100644
+index 7765f7da6..4174be024 100644
 --- a/webui/src/i18n/locales/en/common.json
 +++ b/webui/src/i18n/locales/en/common.json
 @@ -24,7 +24,35 @@
@@ -2793,7 +2793,7 @@ index b92caf17f..af89d7758 100644
    },
    "updates": {
      "guide": {
-@@ -1789,6 +1817,22 @@
+@@ -1799,6 +1827,22 @@
        "configureProvider": "Configure provider",
        "languageAuto": "Auto",
        "invalidLanguage": "Use 2 or 3 letters, e.g. en"
@@ -2817,7 +2817,7 @@ index b92caf17f..af89d7758 100644
    },
    "chat": {
 diff --git a/webui/src/i18n/locales/es/common.json b/webui/src/i18n/locales/es/common.json
-index 1f8247cca..ec88b7f94 100644
+index af00343f5..230cfd7d6 100644
 --- a/webui/src/i18n/locales/es/common.json
 +++ b/webui/src/i18n/locales/es/common.json
 @@ -24,7 +24,35 @@
@@ -2857,7 +2857,7 @@ index 1f8247cca..ec88b7f94 100644
    },
    "updates": {
      "guide": {
-@@ -1789,6 +1817,22 @@
+@@ -1799,6 +1827,22 @@
        "configureProvider": "Configurar proveedor",
        "languageAuto": "Automático",
        "invalidLanguage": "Usa 2 o 3 letras, como es"
@@ -2881,7 +2881,7 @@ index 1f8247cca..ec88b7f94 100644
    },
    "chat": {
 diff --git a/webui/src/i18n/locales/fr/common.json b/webui/src/i18n/locales/fr/common.json
-index 4eabe7d71..901e30f05 100644
+index d73afdcd5..df57f0829 100644
 --- a/webui/src/i18n/locales/fr/common.json
 +++ b/webui/src/i18n/locales/fr/common.json
 @@ -24,7 +24,35 @@
@@ -2921,7 +2921,7 @@ index 4eabe7d71..901e30f05 100644
    },
    "updates": {
      "guide": {
-@@ -1789,6 +1817,22 @@
+@@ -1799,6 +1827,22 @@
        "configureProvider": "Configurer le fournisseur",
        "languageAuto": "Automatique",
        "invalidLanguage": "2 ou 3 lettres, p. ex. fr"
@@ -2945,7 +2945,7 @@ index 4eabe7d71..901e30f05 100644
    },
    "chat": {
 diff --git a/webui/src/i18n/locales/he/common.json b/webui/src/i18n/locales/he/common.json
-index 989b0078e..550ee19ac 100644
+index b2dedbc21..e3b5f612a 100644
 --- a/webui/src/i18n/locales/he/common.json
 +++ b/webui/src/i18n/locales/he/common.json
 @@ -24,7 +24,35 @@
@@ -2985,7 +2985,7 @@ index 989b0078e..550ee19ac 100644
    },
    "updates": {
      "guide": {
-@@ -1789,6 +1817,22 @@
+@@ -1799,6 +1827,22 @@
        "configureProvider": "הגדרת ספק",
        "languageAuto": "אוטומטי",
        "invalidLanguage": "2–3 אותיות לטיניות, למשל he"
@@ -3009,7 +3009,7 @@ index 989b0078e..550ee19ac 100644
    },
    "chat": {
 diff --git a/webui/src/i18n/locales/id/common.json b/webui/src/i18n/locales/id/common.json
-index a9eba083c..d30b895ef 100644
+index 1caf63bc6..d2370158d 100644
 --- a/webui/src/i18n/locales/id/common.json
 +++ b/webui/src/i18n/locales/id/common.json
 @@ -24,7 +24,35 @@
@@ -3049,7 +3049,7 @@ index a9eba083c..d30b895ef 100644
    },
    "updates": {
      "guide": {
-@@ -1789,6 +1817,22 @@
+@@ -1799,6 +1827,22 @@
        "configureProvider": "Konfigurasi penyedia",
        "languageAuto": "Otomatis",
        "invalidLanguage": "Gunakan 2–3 huruf, misalnya id"
@@ -3073,7 +3073,7 @@ index a9eba083c..d30b895ef 100644
    },
    "chat": {
 diff --git a/webui/src/i18n/locales/ja/common.json b/webui/src/i18n/locales/ja/common.json
-index 40b5882ed..bebc957f6 100644
+index 6a97ca31e..6e1ba29c9 100644
 --- a/webui/src/i18n/locales/ja/common.json
 +++ b/webui/src/i18n/locales/ja/common.json
 @@ -24,7 +24,35 @@
@@ -3113,7 +3113,7 @@ index 40b5882ed..bebc957f6 100644
    },
    "updates": {
      "guide": {
-@@ -1789,6 +1817,22 @@
+@@ -1799,6 +1827,22 @@
        "configureProvider": "プロバイダーを設定",
        "languageAuto": "自動",
        "invalidLanguage": "英字2～3文字（例：ja）"
@@ -3137,7 +3137,7 @@ index 40b5882ed..bebc957f6 100644
    },
    "chat": {
 diff --git a/webui/src/i18n/locales/ko/common.json b/webui/src/i18n/locales/ko/common.json
-index 7b617483d..ddcec33b4 100644
+index 2ce7786c4..78fc5b437 100644
 --- a/webui/src/i18n/locales/ko/common.json
 +++ b/webui/src/i18n/locales/ko/common.json
 @@ -24,7 +24,35 @@
@@ -3177,7 +3177,7 @@ index 7b617483d..ddcec33b4 100644
    },
    "updates": {
      "guide": {
-@@ -1789,6 +1817,22 @@
+@@ -1799,6 +1827,22 @@
        "configureProvider": "제공업체 설정",
        "languageAuto": "자동",
        "invalidLanguage": "영문자 2~3자 (예: ko)"
@@ -3201,7 +3201,7 @@ index 7b617483d..ddcec33b4 100644
    },
    "chat": {
 diff --git a/webui/src/i18n/locales/pt-BR/common.json b/webui/src/i18n/locales/pt-BR/common.json
-index ebbfe5123..daa7b45f2 100644
+index bd04d10db..1dbf7a01e 100644
 --- a/webui/src/i18n/locales/pt-BR/common.json
 +++ b/webui/src/i18n/locales/pt-BR/common.json
 @@ -24,7 +24,35 @@
@@ -3241,7 +3241,7 @@ index ebbfe5123..daa7b45f2 100644
    },
    "updates": {
      "guide": {
-@@ -1789,6 +1817,22 @@
+@@ -1799,6 +1827,22 @@
        "configureProvider": "Configurar provedor",
        "languageAuto": "Automático",
        "invalidLanguage": "Use 2 ou 3 letras, como pt"
@@ -3265,7 +3265,7 @@ index ebbfe5123..daa7b45f2 100644
    },
    "chat": {
 diff --git a/webui/src/i18n/locales/ru/common.json b/webui/src/i18n/locales/ru/common.json
-index a47ed4afa..1221d1820 100644
+index ce2e0d4c2..703c934b7 100644
 --- a/webui/src/i18n/locales/ru/common.json
 +++ b/webui/src/i18n/locales/ru/common.json
 @@ -24,7 +24,35 @@
@@ -3305,7 +3305,7 @@ index a47ed4afa..1221d1820 100644
    },
    "updates": {
      "guide": {
-@@ -1789,6 +1817,22 @@
+@@ -1799,6 +1827,22 @@
        "configureProvider": "Настроить провайдера",
        "languageAuto": "Автоматически",
        "invalidLanguage": "2–3 латинские буквы, например ru"
@@ -3329,7 +3329,7 @@ index a47ed4afa..1221d1820 100644
    },
    "chat": {
 diff --git a/webui/src/i18n/locales/vi/common.json b/webui/src/i18n/locales/vi/common.json
-index f8fa03444..7937cd09c 100644
+index c00bdbe24..8ca0e0777 100644
 --- a/webui/src/i18n/locales/vi/common.json
 +++ b/webui/src/i18n/locales/vi/common.json
 @@ -24,7 +24,35 @@
@@ -3369,7 +3369,7 @@ index f8fa03444..7937cd09c 100644
    },
    "updates": {
      "guide": {
-@@ -1789,6 +1817,22 @@
+@@ -1799,6 +1827,22 @@
        "configureProvider": "Cấu hình nhà cung cấp",
        "languageAuto": "Tự động",
        "invalidLanguage": "Dùng 2–3 chữ cái Latinh, ví dụ: vi"
@@ -3393,7 +3393,7 @@ index f8fa03444..7937cd09c 100644
    },
    "chat": {
 diff --git a/webui/src/i18n/locales/zh-CN/common.json b/webui/src/i18n/locales/zh-CN/common.json
-index 2fe2fd002..d0b277622 100644
+index 5168d9e33..5ded0391c 100644
 --- a/webui/src/i18n/locales/zh-CN/common.json
 +++ b/webui/src/i18n/locales/zh-CN/common.json
 @@ -24,7 +24,35 @@
@@ -3433,7 +3433,7 @@ index 2fe2fd002..d0b277622 100644
    },
    "updates": {
      "guide": {
-@@ -1789,6 +1817,22 @@
+@@ -1799,6 +1827,22 @@
        "configureProvider": "配置提供商",
        "languageAuto": "自动",
        "invalidLanguage": "用 2–3 个英文字母，如 zh"
@@ -3457,7 +3457,7 @@ index 2fe2fd002..d0b277622 100644
    },
    "chat": {
 diff --git a/webui/src/i18n/locales/zh-TW/common.json b/webui/src/i18n/locales/zh-TW/common.json
-index 6b6fe70fc..05d5783a3 100644
+index 1506210ce..62796877e 100644
 --- a/webui/src/i18n/locales/zh-TW/common.json
 +++ b/webui/src/i18n/locales/zh-TW/common.json
 @@ -24,7 +24,35 @@
@@ -3497,7 +3497,7 @@ index 6b6fe70fc..05d5783a3 100644
    },
    "updates": {
      "guide": {
-@@ -1789,6 +1817,22 @@
+@@ -1799,6 +1827,22 @@
        "configureProvider": "設定供應商",
        "languageAuto": "自動",
        "invalidLanguage": "用 2–3 個英文字母，如 zh"
@@ -3521,7 +3521,7 @@ index 6b6fe70fc..05d5783a3 100644
    },
    "chat": {
 diff --git a/webui/src/lib/api.ts b/webui/src/lib/api.ts
-index b0cc9e691..bff8fde42 100644
+index 6794455a9..5a65ec3f4 100644
 --- a/webui/src/lib/api.ts
 +++ b/webui/src/lib/api.ts
 @@ -13,6 +13,7 @@ import type {
@@ -3532,7 +3532,7 @@ index b0cc9e691..bff8fde42 100644
    FilePreviewPayload,
    FileReferenceMetadata,
    ImageGenerationSettingsUpdate,
-@@ -1522,6 +1523,13 @@ export async function updateNetworkSafetySettings(
+@@ -1536,6 +1537,13 @@ export async function updateNetworkSafetySettings(
    );
  }
  
@@ -3547,10 +3547,10 @@ index b0cc9e691..bff8fde42 100644
    transport: WebUIMutationTransport,
    update: ImageGenerationSettingsUpdate,
 diff --git a/webui/src/lib/types.ts b/webui/src/lib/types.ts
-index eb18d0863..e23dc4902 100644
+index a8038c8ca..d962431ad 100644
 --- a/webui/src/lib/types.ts
 +++ b/webui/src/lib/types.ts
-@@ -1084,6 +1084,8 @@ export interface SettingsPayload extends RestartState {
+@@ -1008,6 +1008,8 @@ export interface SettingsPayload extends RestartState {
      }>;
      updated_at?: string | null;
    };
@@ -3559,7 +3559,7 @@ index eb18d0863..e23dc4902 100644
    advanced: {
      restrict_to_workspace: boolean;
      workspace_sandbox?: {
-@@ -1554,6 +1556,14 @@ export interface NetworkSafetySettingsUpdate {
+@@ -1480,6 +1482,14 @@ export interface NetworkSafetySettingsUpdate {
    webuiDefaultAccessMode: WebuiDefaultAccessMode;
  }
  
@@ -4186,3 +4186,6 @@ index 693275df8..39d858d49 100644
      expect(screen.getByRole("button", { name: "Capabilities" })).toHaveAttribute("aria-current", "page");
      const editor = screen.getByRole("button", { name: "Image generation" });
      expect(editor).toHaveAttribute("aria-expanded", "false");
+-- 
+2.55.0.windows.5
+

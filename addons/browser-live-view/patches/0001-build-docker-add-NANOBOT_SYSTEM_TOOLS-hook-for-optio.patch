@@ -1,7 +1,7 @@
-From 60794db4ba278def27ada5f984611bbcd01ea88c Mon Sep 17 00:00:00 2001
+From 4d619f9bf4a837a3993dbe0e8bfbcea9f9750370 Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 18:13:52 +0200
-Subject: [PATCH 1/7] build(docker): add NANOBOT_SYSTEM_TOOLS hook for optional
+Subject: [PATCH 1/8] build(docker): add NANOBOT_SYSTEM_TOOLS hook for optional
  shell tools
 
 An empty list installs nothing, so the default image is unchanged.
@@ -16,10 +16,10 @@ Tool groups are added in follow-up changes.
  create mode 100644 scripts/docker_system_tools.sh
 
 diff --git a/Dockerfile b/Dockerfile
-index 129de08d7..eeff4632b 100644
+index f91eb9a6c..f2e8de10c 100644
 --- a/Dockerfile
 +++ b/Dockerfile
-@@ -16,6 +16,12 @@ RUN apt-get update && \
+@@ -17,6 +17,12 @@ RUN apt-get update && \
      apt-get install -y --no-install-recommends ca-certificates curl git bubblewrap openssh-client libmagic1 && \
      rm -rf /var/lib/apt/lists/*
  
@@ -65,7 +65,7 @@ index b130adaac..8a5867e5a 100644
  
  <details>
 diff --git a/scripts/ci_scope.py b/scripts/ci_scope.py
-index 6522f5613..5f17b423e 100644
+index f012f38ec..b98ef20ad 100644
 --- a/scripts/ci_scope.py
 +++ b/scripts/ci_scope.py
 @@ -46,7 +46,7 @@ RULES = (
@@ -138,3 +138,6 @@ index 000000000..16d81dcf3
 +    esac
 +done
 +rm -rf /var/lib/apt/lists/* /root/.npm
+-- 
+2.55.0.windows.5
+

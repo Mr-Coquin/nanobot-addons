@@ -1,4 +1,4 @@
-From dc17fbf3b8246d7ca6564dc7e0b9413f8cbee31f Mon Sep 17 00:00:00 2001
+From 07ff23d7da77c49f8c81eccf4e25079d3d240893 Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 22:34:23 +0200
 Subject: [PATCH 4/5] fix(webui): let a closed preview pane be reopened
@@ -6,7 +6,7 @@ Subject: [PATCH 4/5] fix(webui): let a closed preview pane be reopened
 Closing the right-hand preview pane discarded its tabs, so the files could not be brought back. The pane now keeps its tabs when it is closed, and a button in the thread header brings it back on the tab that was on screen. Closing a tab still removes that file.
 ---
  webui/src/components/thread/ThreadHeader.tsx |  5 ++
- webui/src/components/thread/ThreadShell.tsx  | 58 +++++++++++++++-----
+ webui/src/components/thread/ThreadShell.tsx  | 59 +++++++++++++++-----
  webui/src/hooks/useFilePreviewState.ts       | 32 ++++++++---
  webui/src/i18n/locales/en/common.json        |  3 +-
  webui/src/i18n/locales/es/common.json        |  3 +-
@@ -23,8 +23,8 @@ Closing the right-hand preview pane discarded its tabs, so the files could not b
  webui/src/icons/index.tsx                    |  1 +
  webui/src/icons/svg/panel-right-open.svg     |  1 +
  webui/src/tests/preview-pane.test.tsx        | 30 +++++++++-
- webui/src/tests/thread-shell.test.tsx        | 46 ++++++++++++++++
- 19 files changed, 176 insertions(+), 33 deletions(-)
+ webui/src/tests/thread-shell.test.tsx        | 46 +++++++++++++++
+ 19 files changed, 177 insertions(+), 33 deletions(-)
  create mode 100644 webui/src/icons/svg/panel-right-open.svg
 
 diff --git a/webui/src/components/thread/ThreadHeader.tsx b/webui/src/components/thread/ThreadHeader.tsx
@@ -72,19 +72,20 @@ index bb1e2a6aa..78b884fc4 100644
            temporaryChatEnabled={temporaryChatEnabled}
            temporaryChatDisabled={temporaryChatDisabled}
 diff --git a/webui/src/components/thread/ThreadShell.tsx b/webui/src/components/thread/ThreadShell.tsx
-index 78dcfc844..69b4e04dd 100644
+index 4ed390cda..f066f0da2 100644
 --- a/webui/src/components/thread/ThreadShell.tsx
 +++ b/webui/src/components/thread/ThreadShell.tsx
-@@ -30,6 +30,8 @@ import type { QuoteSelection } from "./AssistantSelectionAction";
- import { revealQuote, useQuoteHighlights } from "./quote-ranges";
+@@ -33,6 +33,9 @@ import { ComposerDraftStore, mergeDraftQuotes, type ComposerDraft, type DraftQuo
+ import type { QuoteSelection } from "./AssistantSelectionAction";
+ import { QuoteHighlights, revealQuote } from "./quote-ranges";
  import { ThreadComposer } from "@/components/thread/ThreadComposer";
- import { Button } from "@/components/ui/button";
++import { Button } from "@/components/ui/button";
 +import { HoverHint } from "@/components/ui/tooltip";
 +import { PanelRightOpen } from "@/icons";
- import { LoadingRing } from "@/components/ui/loading-ring";
  import { ShakeBox } from "@/components/ui/motion-primitives";
  import { useGatewayOfflineState } from "@/hooks/useGatewayOfflineState";
-@@ -509,7 +511,7 @@ function ThreadShellContent({
+ import { ChatCreationCancelledError } from "@/lib/nanobot-client";
+@@ -515,7 +518,7 @@ function ThreadShellContent({
    } | null>(null);
    const sandboxNotice = useSandboxNotice(client, chatId, webuiCapabilities.includes("webui.sandbox-settings.v1"));
    const [submittedViewportTurn, setSubmittedViewportTurn] = useState<{ chatId: string; turnId: string } | null>(null);
@@ -92,8 +93,8 @@ index 78dcfc844..69b4e04dd 100644
 +  const { state: previewState, openFile, resolveFile, selectTab, closeTab, close: closePreview, reopen: reopenPreview, setWidth: setFilePreviewWidth } =
      useFilePreviewState(previewSessionKey, filePreviewStore);
    const [contextSidebarOpen, setContextSidebarOpen] = useState(false);
-   useLayoutEffect(() => {
-@@ -1319,17 +1321,22 @@ function ThreadShellContent({
+   const [subagentSidebarOpen, setSubagentSidebarOpen] = useState(false);
+@@ -1347,17 +1350,22 @@ function ThreadShellContent({
        throw error;
      }), [client, chatId]);
  
@@ -122,7 +123,7 @@ index 78dcfc844..69b4e04dd 100644
  
    const cancelPreviewClose = useCallback(() => {
      cancelPreviewResize();
-@@ -1346,6 +1353,12 @@ function ThreadShellContent({
+@@ -1376,6 +1384,12 @@ function ThreadShellContent({
      openFile(path);
    }, [cancelPreviewClose, openFile]);
  
@@ -135,7 +136,7 @@ index 78dcfc844..69b4e04dd 100644
    const handleContextSidebarOpenChange = useCallback((open: boolean) => {
      if (open) {
        cancelPreviewClose(); closePreview();
-@@ -1354,12 +1367,13 @@ function ThreadShellContent({
+@@ -1394,12 +1408,13 @@ function ThreadShellContent({
    }, [cancelPreviewClose, closePreview]);
  
    const handleClosePreviewTab = useCallback((id: string) => {
@@ -155,7 +156,7 @@ index 78dcfc844..69b4e04dd 100644
  
    // Markdown blocks can retain rendered links while their text is unchanged.
    // Keep their callback stable, but always act on the current pane/session state.
-@@ -1585,6 +1599,22 @@ function ThreadShellContent({
+@@ -1682,6 +1697,22 @@ function ThreadShellContent({
    const filesAction = previewSessionKey ? (
      <FilesPanel key={previewSessionKey} sessionKey={previewSessionKey} token={token} />
    ) : undefined;
@@ -178,7 +179,7 @@ index 78dcfc844..69b4e04dd 100644
    const actionsPortaled = actionsPortalTarget !== undefined;
    const goalPortaled = goalPortalTarget !== undefined;
    const threadHeaderActions = (
-@@ -1592,6 +1622,7 @@ function ThreadShellContent({
+@@ -1689,6 +1720,7 @@ function ThreadShellContent({
        sessionInfoAction={sessionInfoAction}
        promptNavigatorAction={promptNavigatorAction}
        filesAction={filesAction}
@@ -186,7 +187,7 @@ index 78dcfc844..69b4e04dd 100644
        actions={headerActions}
        temporaryChatEnabled={temporaryChatEnabled}
        temporaryChatDisabled={booting || turnActive}
-@@ -1615,6 +1646,7 @@ function ThreadShellContent({
+@@ -1712,6 +1744,7 @@ function ThreadShellContent({
        hideTitle={hideHeaderTitle}
        actions={actionsPortaled ? undefined : headerActions}
        filesAction={actionsPortaled ? undefined : filesAction}
@@ -276,7 +277,7 @@ index ed37c92ec..4068a44dd 100644
 +  return { state, openFile, resolveFile, selectTab, closeTab, close, reopen, setWidth };
  }
 diff --git a/webui/src/i18n/locales/en/common.json b/webui/src/i18n/locales/en/common.json
-index 9a64ae3bc..b92caf17f 100644
+index 3932e7fab..7765f7da6 100644
 --- a/webui/src/i18n/locales/en/common.json
 +++ b/webui/src/i18n/locales/en/common.json
 @@ -351,7 +351,8 @@
@@ -290,7 +291,7 @@ index 9a64ae3bc..b92caf17f 100644
    "starPrompt": {
      "footerAction": "Star nanobot on GitHub",
 diff --git a/webui/src/i18n/locales/es/common.json b/webui/src/i18n/locales/es/common.json
-index e77a7b2b5..1f8247cca 100644
+index 54c96c303..af00343f5 100644
 --- a/webui/src/i18n/locales/es/common.json
 +++ b/webui/src/i18n/locales/es/common.json
 @@ -351,7 +351,8 @@
@@ -304,7 +305,7 @@ index e77a7b2b5..1f8247cca 100644
    "starPrompt": {
      "footerAction": "Dale una estrella a nanobot",
 diff --git a/webui/src/i18n/locales/fr/common.json b/webui/src/i18n/locales/fr/common.json
-index 1fd80fb8f..4eabe7d71 100644
+index e6ff76a3c..d73afdcd5 100644
 --- a/webui/src/i18n/locales/fr/common.json
 +++ b/webui/src/i18n/locales/fr/common.json
 @@ -351,7 +351,8 @@
@@ -318,7 +319,7 @@ index 1fd80fb8f..4eabe7d71 100644
    "starPrompt": {
      "footerAction": "Ajouter une étoile à nanobot",
 diff --git a/webui/src/i18n/locales/he/common.json b/webui/src/i18n/locales/he/common.json
-index 6a815d61d..989b0078e 100644
+index 1823f66e7..b2dedbc21 100644
 --- a/webui/src/i18n/locales/he/common.json
 +++ b/webui/src/i18n/locales/he/common.json
 @@ -351,7 +351,8 @@
@@ -332,7 +333,7 @@ index 6a815d61d..989b0078e 100644
    "starPrompt": {
      "footerAction": "מתן כוכב ל־nanobot ב־GitHub",
 diff --git a/webui/src/i18n/locales/id/common.json b/webui/src/i18n/locales/id/common.json
-index fa565cb2c..a9eba083c 100644
+index 802d451b8..1caf63bc6 100644
 --- a/webui/src/i18n/locales/id/common.json
 +++ b/webui/src/i18n/locales/id/common.json
 @@ -351,7 +351,8 @@
@@ -346,7 +347,7 @@ index fa565cb2c..a9eba083c 100644
    "starPrompt": {
      "footerAction": "Beri bintang untuk nanobot",
 diff --git a/webui/src/i18n/locales/ja/common.json b/webui/src/i18n/locales/ja/common.json
-index c05cce437..40b5882ed 100644
+index 8ef6a2c8b..6a97ca31e 100644
 --- a/webui/src/i18n/locales/ja/common.json
 +++ b/webui/src/i18n/locales/ja/common.json
 @@ -351,7 +351,8 @@
@@ -360,7 +361,7 @@ index c05cce437..40b5882ed 100644
    "starPrompt": {
      "footerAction": "nanobot にスターを付ける",
 diff --git a/webui/src/i18n/locales/ko/common.json b/webui/src/i18n/locales/ko/common.json
-index 9dbe8477f..7b617483d 100644
+index d71f0f873..2ce7786c4 100644
 --- a/webui/src/i18n/locales/ko/common.json
 +++ b/webui/src/i18n/locales/ko/common.json
 @@ -351,7 +351,8 @@
@@ -374,7 +375,7 @@ index 9dbe8477f..7b617483d 100644
    "starPrompt": {
      "footerAction": "nanobot에 스타 남기기",
 diff --git a/webui/src/i18n/locales/pt-BR/common.json b/webui/src/i18n/locales/pt-BR/common.json
-index f650d881a..ebbfe5123 100644
+index 537a5a8d7..bd04d10db 100644
 --- a/webui/src/i18n/locales/pt-BR/common.json
 +++ b/webui/src/i18n/locales/pt-BR/common.json
 @@ -351,7 +351,8 @@
@@ -388,7 +389,7 @@ index f650d881a..ebbfe5123 100644
    "starPrompt": {
      "footerAction": "Dê uma estrela ao nanobot",
 diff --git a/webui/src/i18n/locales/ru/common.json b/webui/src/i18n/locales/ru/common.json
-index 54b234fcb..a47ed4afa 100644
+index 99663d8dd..ce2e0d4c2 100644
 --- a/webui/src/i18n/locales/ru/common.json
 +++ b/webui/src/i18n/locales/ru/common.json
 @@ -351,7 +351,8 @@
@@ -402,7 +403,7 @@ index 54b234fcb..a47ed4afa 100644
    "starPrompt": {
      "footerAction": "Поставить звезду nanobot на GitHub",
 diff --git a/webui/src/i18n/locales/vi/common.json b/webui/src/i18n/locales/vi/common.json
-index 33e09de3d..f8fa03444 100644
+index 800e431a7..c00bdbe24 100644
 --- a/webui/src/i18n/locales/vi/common.json
 +++ b/webui/src/i18n/locales/vi/common.json
 @@ -351,7 +351,8 @@
@@ -416,7 +417,7 @@ index 33e09de3d..f8fa03444 100644
    "starPrompt": {
      "footerAction": "Tặng nanobot một sao",
 diff --git a/webui/src/i18n/locales/zh-CN/common.json b/webui/src/i18n/locales/zh-CN/common.json
-index 4a6ae4a44..2fe2fd002 100644
+index 20dd2c6af..5168d9e33 100644
 --- a/webui/src/i18n/locales/zh-CN/common.json
 +++ b/webui/src/i18n/locales/zh-CN/common.json
 @@ -351,7 +351,8 @@
@@ -430,7 +431,7 @@ index 4a6ae4a44..2fe2fd002 100644
    "starPrompt": {
      "footerAction": "给 nanobot 点个 Star",
 diff --git a/webui/src/i18n/locales/zh-TW/common.json b/webui/src/i18n/locales/zh-TW/common.json
-index 4edfbcfa2..6b6fe70fc 100644
+index a88a4e2cb..1506210ce 100644
 --- a/webui/src/i18n/locales/zh-TW/common.json
 +++ b/webui/src/i18n/locales/zh-TW/common.json
 @@ -351,7 +351,8 @@
@@ -511,10 +512,10 @@ index d2a2636c0..0c80ad1eb 100644
      const store = new FilePreviewStore();
      store.open("a", "chart.png");
 diff --git a/webui/src/tests/thread-shell.test.tsx b/webui/src/tests/thread-shell.test.tsx
-index 0924611e6..9a36eb2af 100644
+index 38cf1b75a..7b5706a7e 100644
 --- a/webui/src/tests/thread-shell.test.tsx
 +++ b/webui/src/tests/thread-shell.test.tsx
-@@ -1784,6 +1784,52 @@ describe("ThreadShell", () => {
+@@ -1641,6 +1641,52 @@ describe("ThreadShell", () => {
      }
    });
  
@@ -567,3 +568,6 @@ index 0924611e6..9a36eb2af 100644
    it("allows copying an automation reply before turn_end, keeps title static, and waits for parent settings with failure retry", async () => {
      {
        const client = makeClient();
+-- 
+2.55.0.windows.5
+

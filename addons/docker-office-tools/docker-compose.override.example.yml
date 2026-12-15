@@ -1,0 +1,14 @@
+# Copy this as docker-compose.override.yml next to nanobot's docker-compose.yml.
+# First build and tag your base nanobot image (from a nanobot checkout):
+#   docker build -t nanobot:latest .
+# (or set NANOBOT_BASE_IMAGE to your existing base image tag).
+# Note: BuildKit may print an "unconsumed build arg" notice for NANOBOT_CHANNELS
+# inherited from the base compose file; this is harmless.
+services:
+  nanobot-gateway:
+    image: nanobot:office
+    build:
+      context: /path/to/nanobot-addons/addons/docker-office-tools
+      dockerfile: Dockerfile
+      args:
+        BASE_IMAGE: ${NANOBOT_BASE_IMAGE:-nanobot:latest}

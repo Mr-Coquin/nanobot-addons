@@ -1,4 +1,4 @@
-From 2d3b9a9022c2fb59f181fc1f81368050109479fe Mon Sep 17 00:00:00 2001
+From 3affe6244c48574a1e17d67f3567f3e5f2e0e5e7 Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 23:43:47 +0200
 Subject: [PATCH 3/3] docs(webui): describe the document preview dialog
@@ -20,3 +20,6 @@ index 4c7732d0b..23ca0c8d9 100644
  
  Office conversion needs LibreOffice on the gateway host: install it so `soffice` or `libreoffice` is on `PATH`. For Docker, build the image with `NANOBOT_SYSTEM_TOOLS=office` (once available). When LibreOffice is missing or a conversion fails or times out, the preview shows a short message and the download action instead of the document.
  
+-- 
+2.55.0.windows.5
+

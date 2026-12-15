@@ -6,7 +6,10 @@ Watch the agent's browser live and take over when it needs you — logins, captc
 
 **Upstream discussion:** [HKUDS/nanobot#7216](https://github.com/HKUDS/nanobot/issues/7216) (declined for the core; lives here).
 
-This add-on is a **patch** today; a **companion container** version is planned (see Roadmap).
+This add-on is available in two forms:
+
+- **Companion container (recommended, zero patches):** [`companion/`](companion/) runs Chromium + Playwright MCP (`@playwright/mcp@0.0.87`) over Streamable HTTP with noVNC in a separate container — nothing in nanobot changes. Pair it with [External apps](../external-apps/) to view it inside the WebUI.
+- **Built-in patch series (8 commits):** [`patches/`](patches/) builds Chromium into the nanobot image and embeds a dedicated Browser panel directly in the WebUI.
 
 ## What it does
 
@@ -20,14 +23,18 @@ This add-on is a **patch** today; a **companion container** version is planned (
 
 <!-- Screenshots will be added. -->
 
-## Install
+## Install (recommended: companion container)
 
-This add-on is a **patch series** (7 commits) plus one Docker build argument.
+See [`companion/README.md`](companion/README.md) for the standalone `nanobot-browser` Docker setup (Streamable HTTP MCP + noVNC, no nanobot patches required).
+
+## Install (alternative: built-in patch series)
+
+This variant is a **patch series** (8 commits) plus one Docker build argument.
 
 | | |
 |---|---|
-| Pinned nanobot commit | [`a7c06ad33`](https://github.com/HKUDS/nanobot/commit/a7c06ad336fbadc7100c45dab7ebe361ecfaa51f) (12 Dec 2026) |
-| Patches | [`patches/`](patches/) — Docker browser group, takeover mode, WebUI panel |
+| Pinned nanobot commit | [`09f47c568`](https://github.com/HKUDS/nanobot/commit/09f47c5688a094e66cb598c70fbbc820c0cc4c92) (15 Dec 2026) |
+| Patches | [`patches/`](patches/) — `NANOBOT_SYSTEM_TOOLS` hook, Docker browser group, takeover mode, WebUI panel |
 | Image size | about +2.1 GB (Chromium and its dependencies) |
 | Memory | give the gateway at least 2 GB |
 
@@ -36,7 +43,7 @@ This add-on is a **patch series** (7 commits) plus one Docker build argument.
    ```bash
    git clone https://github.com/HKUDS/nanobot.git
    cd nanobot
-   git checkout a7c06ad336fbadc7100c45dab7ebe361ecfaa51f
+   git checkout 09f47c5688a094e66cb598c70fbbc820c0cc4c92
    git am /path/to/nanobot-addons/addons/browser-live-view/patches/*.patch
    ```
 
@@ -80,12 +87,13 @@ See [docs/install-patches.md](../../docs/install-patches.md) for updating and ro
 
 | nanobot commit | Status |
 |---|---|
-| `a7c06ad33` (12 Dec 2026) | Tested — in daily use on a private instance |
+| `09f47c568` (15 Dec 2026) | Tested — pytest, ruff, typecheck, WebUI build and vitest pass |
+| `a7c06ad33` (12 Dec 2026) | Previously tested |
 | v0.5.0 release | Not tested |
 
-## Roadmap
+## Notes
 
-The maintainers prefer the browser and its live view outside the core ([#7216](https://github.com/HKUDS/nanobot/issues/7216)). The next version will move the browser into a **companion container** connected over MCP, with the live view shown through the planned [External apps](../external-apps/) add-on, so the patch becomes much smaller.
+The maintainers prefer the browser and its live view outside the core ([#7216](https://github.com/HKUDS/nanobot/issues/7216)). The [`companion/`](companion/) container provides that zero-patch path alongside the [External apps](../external-apps/) add-on.
 
 ## Uninstall
 

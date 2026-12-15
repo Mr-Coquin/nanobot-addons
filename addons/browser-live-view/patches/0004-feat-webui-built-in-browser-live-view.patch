@@ -1,7 +1,7 @@
-From 58ae10872b1119e81a7eb72eba168e3e12122d57 Mon Sep 17 00:00:00 2001
+From a5854def803de35639ed6b7c811d931e1e4c3edd Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 22:23:48 +0200
-Subject: [PATCH 4/7] feat(webui): built-in browser live view
+Subject: [PATCH 4/8] feat(webui): built-in browser live view
 
 Stream the agent's browser into a Browser panel next to the chat,
 through the authenticated WebUI WebSocket (a small VNC proxy in the
@@ -31,7 +31,7 @@ port or password.
  nanobot/webui/client_contract.py              |   2 +
  nanobot/webui/gateway_endpoint.py             |  12 +
  nanobot/webui/gateway_services.py             |   7 +-
- nanobot/webui/ws_http.py                      |  30 ++
+ nanobot/webui/ws_http.py                      |  31 ++
  scripts/docker_system_tools.sh                |  36 +-
  tests/tools/test_browser_handoff.py           |  86 ++++
  tests/tools/test_browser_mcp_autoregister.py  |  60 +++
@@ -45,7 +45,7 @@ port or password.
  webui/src/components/BrowserPanelView.tsx     |  93 +++++
  .../thread/AgentActivityCluster.tsx           |   3 +
  webui/src/components/thread/ThreadHeader.tsx  |   5 +
- webui/src/components/thread/ThreadShell.tsx   |  86 +++-
+ webui/src/components/thread/ThreadShell.tsx   |  91 +++-
  .../thread/activity/BrowserHandoffRow.tsx     |  47 +++
  .../thread/activity/TrajectoryTimeline.tsx    |  11 +
  .../thread/activity/browser-panel-context.ts  |   4 +
@@ -84,7 +84,7 @@ port or password.
  webui/src/tests/browser-panel.test.tsx        | 145 +++++++
  webui/src/types/novnc.d.ts                    |  40 ++
  webui/vite.config.ts                          |   5 +
- 64 files changed, 2391 insertions(+), 57 deletions(-)
+ 64 files changed, 2396 insertions(+), 58 deletions(-)
  create mode 100644 nanobot/agent/tools/browser_handoff.py
  create mode 100644 nanobot/channels/websocket/tests/test_browser_view_endpoint.py
  create mode 100644 nanobot/webui/browser_view.py
@@ -104,10 +104,10 @@ port or password.
  create mode 100644 webui/src/types/novnc.d.ts
 
 diff --git a/THIRD_PARTY_NOTICES.md b/THIRD_PARTY_NOTICES.md
-index df3fd21f5..7e68beccb 100644
+index 3c62ec8d8..f3a334cf4 100644
 --- a/THIRD_PARTY_NOTICES.md
 +++ b/THIRD_PARTY_NOTICES.md
-@@ -242,6 +242,397 @@ SOFTWARE.
+@@ -274,6 +274,397 @@ SOFTWARE.
  
  ---
  
@@ -689,7 +689,7 @@ index 000000000..5126af54d
 +            "retry or continue browsing until they respond."
 +        )
 diff --git a/nanobot/agent/tools/mcp.py b/nanobot/agent/tools/mcp.py
-index 58e5e2c2f..fa608acb3 100644
+index 5eb05c5c5..b923f0410 100644
 --- a/nanobot/agent/tools/mcp.py
 +++ b/nanobot/agent/tools/mcp.py
 @@ -11,6 +11,7 @@ import urllib.parse
@@ -700,7 +700,7 @@ index 58e5e2c2f..fa608acb3 100644
  from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast
  
  import httpx
-@@ -1407,13 +1408,36 @@ def session_extra(metadata: Mapping[str, Any] | None) -> dict[str, Any]:
+@@ -1415,13 +1416,36 @@ def session_extra(metadata: Mapping[str, Any] | None) -> dict[str, Any]:
      return {"mcp_presets": mcp_presets} if isinstance(mcp_presets, list) and mcp_presets else {}
  
  
@@ -739,7 +739,7 @@ index 58e5e2c2f..fa608acb3 100644
  
  def _load_current_servers() -> tuple[dict[str, MCPServerConfig], NetworkConfig]:
 diff --git a/nanobot/channels/websocket/runtime.py b/nanobot/channels/websocket/runtime.py
-index daf08f0d0..aab4e0099 100644
+index 99fc198de..22b1e1422 100644
 --- a/nanobot/channels/websocket/runtime.py
 +++ b/nanobot/channels/websocket/runtime.py
 @@ -31,6 +31,7 @@ from nanobot.config_base import Base
@@ -1160,21 +1160,21 @@ index 000000000..00b15466e
 +                task.cancel()
 +            await asyncio.gather(*pumps, return_exceptions=True)
 diff --git a/nanobot/webui/client_contract.py b/nanobot/webui/client_contract.py
-index d5255c8eb..cf6acf4cc 100644
+index fa776b763..d9f5c8930 100644
 --- a/nanobot/webui/client_contract.py
 +++ b/nanobot/webui/client_contract.py
-@@ -33,6 +33,7 @@ PROMPT_NAVIGATION_CAPABILITY = "webui.prompt-navigation.v1"
- SANDBOX_SETTINGS_CAPABILITY = "webui.sandbox-settings.v1"
- MODEL_PRESET_SAVE_CAPABILITY = "webui.model-preset-save.v1"
+@@ -32,6 +32,7 @@ MODEL_PRESET_SAVE_CAPABILITY = "webui.model-preset-save.v1"
  MODEL_OPTIONS_CAPABILITY = "webui.model-options.v1"
+ SUBAGENT_CAPABILITY = "webui.subagents.v1"
+ SUBAGENT_HISTORY_CAPABILITY = "webui.subagents.history.v1"
 +BROWSER_VIEW_CAPABILITY = "webui.browser-view.v1"
  
  
  class Compatibility(TypedDict):
-@@ -54,6 +55,7 @@ def webui_contract(*, can_stop_gateway: bool = False) -> dict[str, object]:
-             UPDATE_RETRY_CAPABILITY, UPDATE_SETTLE_HANDOFF_CAPABILITY, UPDATE_FLOW_CAPABILITY, UPDATE_CHANNEL_CAPABILITY,
+@@ -53,6 +54,7 @@ def webui_contract(*, can_stop_gateway: bool = False) -> dict[str, object]:
              PROMPT_NAVIGATION_CAPABILITY, CONTEXT_GRAPH_REFERENCES_CAPABILITY,
              SANDBOX_SETTINGS_CAPABILITY, MODEL_PRESET_SAVE_CAPABILITY, MODEL_OPTIONS_CAPABILITY,
+             SUBAGENT_CAPABILITY, SUBAGENT_HISTORY_CAPABILITY,
 +            BROWSER_VIEW_CAPABILITY,
              *([GATEWAY_STOP_CAPABILITY] if can_stop_gateway else []),
          ],
@@ -1221,7 +1221,7 @@ index 733176f18..9ad048813 100644
  
      def authorize_websocket_handshake(
 diff --git a/nanobot/webui/gateway_services.py b/nanobot/webui/gateway_services.py
-index cf86bf3b0..8bd02a070 100644
+index 5978dd3e1..1ae26b49f 100644
 --- a/nanobot/webui/gateway_services.py
 +++ b/nanobot/webui/gateway_services.py
 @@ -14,6 +14,7 @@ from nanobot.channels.websocket.attachment_store import AttachmentStore
@@ -1240,18 +1240,18 @@ index cf86bf3b0..8bd02a070 100644
      settings: WebUISettingsServices
      tokens: GatewayTokenStore
      media: WebUIMediaGateway
-@@ -151,6 +153,7 @@ def build_gateway_services(
+@@ -152,6 +154,7 @@ def build_gateway_services(
          logger=logger,
      )
-     session_projection = WebUISessionProjection(session_manager, subagent_manager=subagent_manager, log=logger)
+     session_projection = WebUISessionProjection(session_manager, log=logger)
 +    browser_view = BrowserViewService(log=logger)
      http = GatewayHTTPHandler(
          config=config,
          session_manager=session_manager,
-@@ -186,12 +189,14 @@ def build_gateway_services(
+@@ -187,12 +190,14 @@ def build_gateway_services(
          request_gateway_stop=request_gateway_stop,
-         subagent_manager=subagent_manager,
          discard_session=discard_session,
+         subagent_service=subagent_service,
 +        browser_view=browser_view,
          log=logger,
      )
@@ -1265,10 +1265,10 @@ index cf86bf3b0..8bd02a070 100644
          tokens=tokens,
          media=media,
 diff --git a/nanobot/webui/ws_http.py b/nanobot/webui/ws_http.py
-index 193c23ec4..d99a37adb 100644
+index 678d40508..f14ebbec7 100644
 --- a/nanobot/webui/ws_http.py
 +++ b/nanobot/webui/ws_http.py
-@@ -44,6 +44,7 @@ from nanobot.session.session_handles import (
+@@ -42,6 +42,7 @@ from nanobot.session.session_handles import (
  from nanobot.utils.cancellation import shield_and_drain
  from nanobot.utils.network_address import local_url_authority
  from nanobot.webui.automation_routes import WebUIAutomationRoutes
@@ -1276,40 +1276,23 @@ index 193c23ec4..d99a37adb 100644
  from nanobot.webui.channel_history import (
      ChannelHistoryMedia,
      ChannelHistoryPage,
-@@ -205,6 +206,7 @@ _WEBUI_MUTATION_PATHS = {
-     "recovery.continue": "/api/webui/recovery/continue",
-     "recovery.dismiss": "/api/webui/recovery/dismiss",
-     "subagent.cancel": "/api/webui/subagents/cancel",
-+    "browser_view.ticket": "/api/webui/browser-view/ticket",
- }
- _WEBUI_STATIC_MUTATION_PATHS = frozenset(_WEBUI_MUTATION_PATHS.values())
- 
-@@ -435,6 +437,7 @@ class GatewayHTTPHandler:
-         ) = None,
-         subagent_manager: SubagentManager | None = None,
-         discard_session: Callable[[str], Awaitable[None]] | None = None,
+@@ -400,6 +401,7 @@ class GatewayHTTPHandler:
+         skills_workspace_path: Path,
+         disabled_skills: set[str] | None = None,
+         automation_routes: WebUIAutomationRoutes,
 +        browser_view: BrowserViewService,
-         log: Any = logger,
-     ) -> None:
-         self.config = config
-@@ -462,6 +465,7 @@ class GatewayHTTPHandler:
+         channel_feature_action: Callable[..., Any] | None = None,
+         channel_runtime_status: Callable[[], dict[str, Any]] | None = None,
+         mcp_runtime_snapshot: Callable[[], MCPRuntimeSnapshot] | None = None,
+@@ -440,6 +442,7 @@ class GatewayHTTPHandler:
          self.request_gateway_stop = request_gateway_stop
-         self.subagent_manager = subagent_manager
          self.discard_session = discard_session
+         self.subagent_service = subagent_service
 +        self.browser_view = browser_view
          self._skill_install_lock = asyncio.Lock()
          self.automation_routes = automation_routes
          self._log = log
-@@ -558,6 +562,8 @@ class GatewayHTTPHandler:
-                         return await self._mutate_recovery(operation, payload)
-                     if action == "subagent.cancel":
-                         return await self._handle_subagent_cancel(payload)
-+                    if action == "browser_view.ticket":
-+                        return await self._handle_browser_view_ticket(connection)
-                     if action == "sidebar.update":
-                         return await self._handle_webui_sidebar_state_update(payload)
-                     if action == "workspace.favorite":
-@@ -1562,7 +1568,31 @@ class GatewayHTTPHandler:
+@@ -1588,7 +1591,31 @@ class GatewayHTTPHandler:
              return self.workspaces.restricted_default_scope()
          return None
  
@@ -1341,6 +1324,17 @@ index 193c23ec4..d99a37adb 100644
          if got == "/api/sessions":
              return await self._handle_sessions_list(request)
          if got == "/api/commands":
+@@ -1975,6 +2002,10 @@ class GatewayHTTPHandler:
+             "/api/webui/subagents/cancel",
+             lambda self, _conn, _hdrs, payload, _params: self._handle_subagent_cancel(payload),
+         ),
++        "browser_view.ticket": _WebUIDirectMutation(
++            "/api/webui/browser-view/ticket",
++            lambda self, conn, _hdrs, _payload, _params: self._handle_browser_view_ticket(conn),
++        ),
+         "skill.install": _WebUIDirectMutation(
+             "/api/webui/skills/install",
+             lambda self, conn, hdrs, _payload, params: self._handle_webui_skill_install(conn, hdrs, params),
 diff --git a/scripts/docker_system_tools.sh b/scripts/docker_system_tools.sh
 index 01d0fb0be..a5999b2e4 100644
 --- a/scripts/docker_system_tools.sh
@@ -1871,10 +1865,10 @@ index 000000000..b4d55f253
 +  await expect(page.getByRole("region", { name: "Browser live view" })).toBeVisible();
 +});
 diff --git a/webui/browser/fixture.tsx b/webui/browser/fixture.tsx
-index c5e7ca3c0..2e190f345 100644
+index 474ab84de..089755895 100644
 --- a/webui/browser/fixture.tsx
 +++ b/webui/browser/fixture.tsx
-@@ -117,6 +117,10 @@ async function loadFixture() {
+@@ -116,6 +116,10 @@ async function loadFixture() {
        const { ActivityWheelFixture } = await import("./activity-wheel-fixture");
        return <ActivityWheelFixture />;
      }
@@ -1911,11 +1905,11 @@ index 6dcde0c0d..30f3c56e0 100644
        "version": "1.6.4",
        "resolved": "https://registry.npmjs.org/@pierre/diffs/-/diffs-1.6.4.tgz",
 diff --git a/webui/package.json b/webui/package.json
-index bd93eeba1..fd976dcec 100644
+index 13583c087..ad10f02ab 100644
 --- a/webui/package.json
 +++ b/webui/package.json
 @@ -22,6 +22,7 @@
-     "lint": "cd .. && eslint --config webui/eslint.config.js webui/src webui/browser \"nanobot/channels/*/webui/**/*.{ts,tsx}\" \"nanobot/channels/*/tests/webui/**/*.{ts,tsx}\" \"scripts/check_client_import_boundaries*.mjs\" \"webui/scripts/**/*.mjs\" --max-warnings 0 && bun webui/scripts/check-locale-copy.mjs"
+     "lint": "cd .. && eslint --config webui/eslint.config.js packages/client-core webui/src webui/browser \"nanobot/channels/*/webui/**/*.{ts,tsx}\" \"nanobot/channels/*/tests/webui/**/*.{ts,tsx}\" \"scripts/check_client_import_boundaries*.mjs\" \"webui/scripts/**/*.mjs\" --max-warnings 0 && bun webui/scripts/check-locale-copy.mjs"
    },
    "dependencies": {
 +    "@novnc/novnc": "1.7.0",
@@ -2132,18 +2126,18 @@ index 000000000..f40a2ebb2
 +  );
 +}
 diff --git a/webui/src/components/thread/AgentActivityCluster.tsx b/webui/src/components/thread/AgentActivityCluster.tsx
-index 0c39c9468..65fa0c01f 100644
+index 95cd9b10e..da31bd1a0 100644
 --- a/webui/src/components/thread/AgentActivityCluster.tsx
 +++ b/webui/src/components/thread/AgentActivityCluster.tsx
-@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next";
- 
+@@ -13,6 +13,7 @@ import { useTranslation } from "react-i18next";
  import { ActivityStep } from "@/components/thread/activity/ActivityStep";
+ import { useSubagentTasks } from "@/components/thread/subagent-tasks-context";
  import { coalesceActivityMessages } from "@/components/thread/activity/activity-message-model";
 +import { BrowserHandoffRow } from "@/components/thread/activity/BrowserHandoffRow";
  import {
    compactActivityPath,
    redactShellCommand,
-@@ -473,6 +474,8 @@ function latestTrajectoryPreview(
+@@ -544,6 +545,8 @@ function latestTrajectoryPreview(
          if (source) return <WebActivityRow key={`${row.id}:${source.href}`} {...source} />;
          return <WebSearchActionRow key={row.id} run={payload.run} turnActive />;
        }
@@ -2197,7 +2191,7 @@ index fc3b10d6c..484b9c436 100644
            temporaryChatDisabled={temporaryChatDisabled}
            onTemporaryChatEnabledChange={onTemporaryChatEnabledChange}
 diff --git a/webui/src/components/thread/ThreadShell.tsx b/webui/src/components/thread/ThreadShell.tsx
-index 00180b944..093a99c98 100644
+index fabc7068c..71245052a 100644
 --- a/webui/src/components/thread/ThreadShell.tsx
 +++ b/webui/src/components/thread/ThreadShell.tsx
 @@ -8,8 +8,10 @@ import { composerUsageSnapshots, type ComposerUsageSnapshot } from "@/lib/model-
@@ -2211,14 +2205,14 @@ index 00180b944..093a99c98 100644
  import { FileActionsProvider } from "@/components/FileActions";
  import { createFilePreviewResource } from "@/lib/file-preview-resource";
  import { SessionHandleLabel } from "@/components/SessionHandleLabel";
-@@ -50,12 +52,15 @@ import { LocalToastViewport, PersistentToast, ThreadToastViewport, ToastProvider
+@@ -54,12 +56,15 @@ import { LocalToastViewport, PersistentToast, ThreadToastViewport, ToastProvider
  import { createLocalTrigger } from "./trigger-created-toast";
- import { emptyFinalMessageKey, isImageRequestFailure, resolveModelRequestFailureCopy } from "@/lib/model-request-failure";
+ import { modelFailureLine, isImageRequestFailure, resolveModelRequestFailureCopy } from "@/lib/model-request-failure";
  import { ThreadViewport, type ThreadViewportHandle } from "@/components/thread/ThreadViewport";
 +import { BrowserPanelContext } from "@/components/thread/activity/browser-panel-context";
  import { ExecSessionCommandsContext } from "@/components/thread/activity/exec-session-context";
  import { execSessionCommands } from "@/components/thread/activity/exec-session-model";
- import { useNanobotStream, type SendAttachment, type SendOptions } from "@/hooks/useNanobotStream";
+ import { createSendingMessage, useNanobotStream, type SendAttachment, type SendOptions } from "@/hooks/useNanobotStream";
  import { useFilePreviewState, type FilePreviewState, type FilePreviewStore } from "@/hooks/useFilePreviewState";
 +import { useBrowserPanelState } from "@/hooks/useBrowserPanelState";
  import {
@@ -2227,11 +2221,11 @@ index 00180b944..093a99c98 100644
    fetchFilePreviewAvailability,
    fetchFilePreview,
    fetchFileReferenceMetadata,
-@@ -515,7 +520,21 @@ function ThreadShellContent({
+@@ -530,7 +535,21 @@ function ThreadShellContent({
    const visiblePreview = filePreviewClosing ? closingPreview.state : previewState;
-   const activePreview = contextSidebarOpen ? undefined : visiblePreview.tabs.find((tab) => tab.id === visiblePreview.activeId);
+   const activePreview = (contextSidebarOpen || subagentSidebarOpen) ? undefined : visiblePreview.tabs.find((tab) => tab.id === visiblePreview.activeId);
    const previewOpen = Boolean(activePreview);
--  const sidebarOpen = previewOpen || contextSidebarOpen;
+-  const sidebarOpen = previewOpen || contextSidebarOpen || subagentSidebarOpen;
 +  const browserViewCapable = webuiCapabilities.includes("webui.browser-view.v1");
 +  const { state: browserPanelState, open: openBrowserPanel, close: closeBrowserPanel, setWidth: setBrowserPanelWidth } =
 +    useBrowserPanelState(previewSessionKey);
@@ -2245,12 +2239,12 @@ index 00180b944..093a99c98 100644
 +  useEffect(() => {
 +    refreshBrowserAvailability();
 +  }, [refreshBrowserAvailability]);
-+  const browserOpen = browserPanelState.open && browserAvailable && !contextSidebarOpen && !activePreview;
-+  const sidebarOpen = previewOpen || contextSidebarOpen || browserOpen;
++  const browserOpen = browserPanelState.open && browserAvailable && !contextSidebarOpen && !subagentSidebarOpen && !activePreview;
++  const sidebarOpen = previewOpen || contextSidebarOpen || subagentSidebarOpen || browserOpen;
    const [localComposerHost, setLocalComposerHost] = useState<HTMLDivElement | null>(null);
    const [composerMount] = useState(() => document.createElement("div"));
    const inlineComposer = composerPortalTarget === undefined || (!multiplePanes && sidebarOpen && composerActive);
-@@ -556,6 +575,9 @@ function ThreadShellContent({
+@@ -571,6 +590,9 @@ function ThreadShellContent({
    const { width: filePreviewWidth, panelRef: previewPanelRef, startResize: handleFilePreviewResizeStart, cancelResize: cancelPreviewResize } = useFilePreviewResize(
      shellRef, previewOpen, previewState.width, setFilePreviewWidth,
    );
@@ -2260,10 +2254,10 @@ index 00180b944..093a99c98 100644
    const [conversationElement, setConversationElement] = useState<HTMLDivElement | null>(null);
    const [composerSurface, setComposerSurface] = useState<HTMLDivElement | null>(null);
    const alignSidebar = useCallback(() => {
-@@ -1331,16 +1353,30 @@ function ThreadShellContent({
- 
-   const handleOpenFilePreview = useCallback((path: string) => {
+@@ -1371,26 +1393,43 @@ function ThreadShellContent({
      setContextSidebarOpen(false);
+     setSubagentSidebarOpen(false);
+     setSubagentDismissToken((token) => token + 1);
 +    closeBrowserPanel();
      cancelPreviewClose();
      openFile(path);
@@ -2273,6 +2267,8 @@ index 00180b944..093a99c98 100644
    const handleContextSidebarOpenChange = useCallback((open: boolean) => {
      if (open) {
        cancelPreviewClose(); closePreview();
+       setSubagentSidebarOpen(false);
+       setSubagentDismissToken((token) => token + 1);
 +      closeBrowserPanel();
      }
      setContextSidebarOpen(open);
@@ -2281,6 +2277,8 @@ index 00180b944..093a99c98 100644
 +
 +  const handleOpenBrowserPanel = useCallback(() => {
 +    setContextSidebarOpen(false);
++    setSubagentSidebarOpen(false);
++    setSubagentDismissToken((token) => token + 1);
 +    cancelPreviewClose(); closePreview();
 +    openBrowserPanel();
 +    refreshBrowserAvailability();
@@ -2291,9 +2289,19 @@ index 00180b944..093a99c98 100644
 +    closeBrowserPanel();
 +  }, [cancelBrowserPanelResize, closeBrowserPanel]);
  
+   const handleSubagentSidebarOpenChange = useCallback((open: boolean) => {
+     if (open) {
+       setContextSidebarOpen(false);
++      closeBrowserPanel();
+       cancelPreviewClose(); closePreview();
+     }
+     setSubagentSidebarOpen(open);
+-  }, [cancelPreviewClose, closePreview]);
++  }, [cancelPreviewClose, closeBrowserPanel, closePreview]);
+ 
    const handleClosePreviewTab = useCallback((id: string) => {
      if (previewState.tabs.length === 1) handleCloseFilePreview();
-@@ -1386,6 +1422,18 @@ function ThreadShellContent({
+@@ -1436,6 +1475,18 @@ function ThreadShellContent({
      return () => window.removeEventListener("keydown", onKeyDown);
    }, [previewOpen, headerActive, handleCloseFilePreview]);
  
@@ -2312,8 +2320,8 @@ index 00180b944..093a99c98 100644
    const handleForkFromMessage = useCallback(
      async (beforeUserIndex: number) => {
        if (!chatId || !onForkChat) return;
-@@ -1551,11 +1599,26 @@ function ThreadShellContent({
-     : undefined;
+@@ -1680,11 +1731,26 @@ function ThreadShellContent({
+ 
    const actionsPortaled = actionsPortalTarget !== undefined;
    const goalPortaled = goalPortalTarget !== undefined;
 +  const browserAction = browserViewCapable && browserAvailable ? (
@@ -2339,7 +2347,7 @@ index 00180b944..093a99c98 100644
        temporaryChatEnabled={temporaryChatEnabled}
        temporaryChatDisabled={booting || turnActive}
        onTemporaryChatEnabledChange={
-@@ -1566,7 +1629,7 @@ function ThreadShellContent({
+@@ -1695,7 +1761,7 @@ function ThreadShellContent({
  
    const threadHeader = !hideHeader && (!actionsPortaled || (Boolean(goalElement) && !goalPortaled)) ? (
      <ThreadHeader
@@ -2348,7 +2356,7 @@ index 00180b944..093a99c98 100644
        title={title}
        goal={goalElement}
        onToggleSidebar={onToggleSidebar}
-@@ -1577,6 +1640,7 @@ function ThreadShellContent({
+@@ -1706,6 +1772,7 @@ function ThreadShellContent({
        hideThemeButton={hideThemeButton}
        hideTitle={hideHeaderTitle}
        actions={actionsPortaled ? undefined : headerActions}
@@ -2356,7 +2364,7 @@ index 00180b944..093a99c98 100644
        minimal={!session && !loading}
        promptNavigatorAction={actionsPortaled ? undefined : promptNavigatorAction}
        sessionInfoAction={actionsPortaled ? undefined : sessionInfoAction}
-@@ -1633,6 +1697,7 @@ function ThreadShellContent({
+@@ -1788,6 +1855,7 @@ function ThreadShellContent({
              onBegin={anchorMessageEdit}
              enabled={!!chatId && !temporary && messagesReady && historyKey === `websocket:${chatId}`}>
            <ExecSessionCommandsContext.Provider value={sessionCommands}>
@@ -2364,7 +2372,7 @@ index 00180b944..093a99c98 100644
            <LinkPreviewProvider token={webuiCapabilities.includes("webui.link-preview.v1") ? token : undefined}>
            <ThreadViewport
              ref={viewportRef}
-@@ -1713,6 +1778,7 @@ function ThreadShellContent({
+@@ -1872,6 +1940,7 @@ function ThreadShellContent({
              onQuoteSelection={session ? handleQuoteSelection : undefined}
            />
            </LinkPreviewProvider>
@@ -2372,7 +2380,7 @@ index 00180b944..093a99c98 100644
            </ExecSessionCommandsContext.Provider>
              </MessageEditingProvider>
            </McpCatalogContext.Provider>
-@@ -1781,6 +1847,18 @@ function ThreadShellContent({
+@@ -1940,6 +2009,18 @@ function ThreadShellContent({
          </FileActionsProvider>
          </ToastProvider>
        ) : null}
@@ -2445,7 +2453,7 @@ index 000000000..1b1838534
 +  );
 +}
 diff --git a/webui/src/components/thread/activity/TrajectoryTimeline.tsx b/webui/src/components/thread/activity/TrajectoryTimeline.tsx
-index 77c75800d..e6b3645de 100644
+index d453b50df..fbe06a28d 100644
 --- a/webui/src/components/thread/activity/TrajectoryTimeline.tsx
 +++ b/webui/src/components/thread/activity/TrajectoryTimeline.tsx
 @@ -16,6 +16,7 @@ import type { CliAppInfo, ToolProgressEvent } from "@/lib/types";
@@ -2484,18 +2492,18 @@ index 000000000..83451c9f2
 +/** Opens the Browser live-view panel; null when the gateway has no browser view. */
 +export const BrowserPanelContext = createContext<(() => void) | null>(null);
 diff --git a/webui/src/components/thread/activity/trajectory-graph-model.ts b/webui/src/components/thread/activity/trajectory-graph-model.ts
-index 3b76aaed1..8727fe545 100644
+index 62a7e033c..2949dabbb 100644
 --- a/webui/src/components/thread/activity/trajectory-graph-model.ts
 +++ b/webui/src/components/thread/activity/trajectory-graph-model.ts
-@@ -42,6 +42,7 @@ type TrajectoryNodeKind =
-   | "subagent-send"
+@@ -43,6 +43,7 @@ type TrajectoryNodeKind =
+   | "subagent-wait"
    | "subagent-merge"
    | "web-search"
 +  | "browser-handoff"
    | "tool"
    | "model";
  
-@@ -72,6 +73,7 @@ type TrajectoryRowPayload =
+@@ -73,6 +74,7 @@ type TrajectoryRowPayload =
    | { type: "file-edit"; edit: FileEditSummary }
    | { type: "generic-group"; items: GenericToolRunItem[] }
    | { type: "web-search"; run: WebSearchRunModel }
@@ -2503,7 +2511,7 @@ index 3b76aaed1..8727fe545 100644
    | { type: "exec-session"; event: ToolProgressEvent; commandOverride?: string }
    | { type: "exec-session-checks"; events: ToolProgressEvent[] }
    | { type: "trace-line"; line: string; status: GenericToolStatus; error?: string; result?: unknown }
-@@ -384,6 +386,28 @@ function extractRawSteps(
+@@ -480,6 +482,28 @@ function extractRawSteps(
          continue;
        }
  
@@ -2532,7 +2540,7 @@ index 3b76aaed1..8727fe545 100644
        // web_search run
        const wsRun = webSearchByLine.get(traceKey);
        if (wsRun) {
-@@ -1006,7 +1030,7 @@ export function buildTrajectoryGraph(
+@@ -1261,7 +1285,7 @@ export function buildTrajectoryGraph(
      // Standard commit on Lane 0 (Main Agent Context Trunk)
      if (step.kind === "command" || step.kind === "command-merge" || step.kind === "command-wait") statsCommands += 1;
      else if (step.kind === "inspect" || step.kind === "web-search") statsInspects += 1;
@@ -2541,12 +2549,12 @@ index 3b76aaed1..8727fe545 100644
  
      rows.push({
        id: step.id,
-@@ -1104,6 +1128,7 @@ export function describeLiveTrajectoryActivity(
+@@ -1359,6 +1383,7 @@ export function describeLiveTrajectoryActivity(
      return t("message.activityLive.command", { defaultValue: "Running command" });
    }
    if (focus.kind === "web-search") return t("message.activityLive.webSearch", { defaultValue: "Searching web" });
 +  if (focus.kind === "browser-handoff") return t("message.activityLive.browserHandoff", { defaultValue: "Waiting for browser input" });
-   if (focus.kind === "subagent-fork" || focus.kind === "subagent-send" || focus.kind === "subagent-merge") {
+   if (focus.kind === "subagent-fork" || focus.kind === "subagent-send" || focus.kind === "subagent-wait" || focus.kind === "subagent-merge") {
      return t("message.activityLive.subagent", { defaultValue: "Running subtask" });
    }
 diff --git a/webui/src/dev/gallery/content.tsx b/webui/src/dev/gallery/content.tsx
@@ -2610,7 +2618,7 @@ index 562b3b5b7..6f6dccf13 100644
      description: "previews.session.description", options: "previews.session.options",
      code: '<SessionInfoPopoverView jobs={jobs} loading={loading} loadFailed={failed} now={now} onAction={act} onEdit={edit} onOpenCalendar={openCalendar} />' },
 diff --git a/webui/src/dev/gallery/locales/previews/en.json b/webui/src/dev/gallery/locales/previews/en.json
-index f6e540a40..f8bcf028f 100644
+index 8f2ecc0e2..70a1998a2 100644
 --- a/webui/src/dev/gallery/locales/previews/en.json
 +++ b/webui/src/dev/gallery/locales/previews/en.json
 @@ -237,6 +237,12 @@
@@ -2627,7 +2635,7 @@ index f6e540a40..f8bcf028f 100644
      "title": "SessionInfoPopoverView · Session automations",
      "description": "View, edit, disable and delete jobs, with loading and error states.",
 diff --git a/webui/src/dev/gallery/locales/previews/es.json b/webui/src/dev/gallery/locales/previews/es.json
-index aab431dcd..58ea96a3e 100644
+index 091289e8c..8f20ef37c 100644
 --- a/webui/src/dev/gallery/locales/previews/es.json
 +++ b/webui/src/dev/gallery/locales/previews/es.json
 @@ -237,6 +237,12 @@
@@ -2644,7 +2652,7 @@ index aab431dcd..58ea96a3e 100644
      "title": "SessionInfoPopoverView · Automatizaciones de sesión",
      "description": "Consulta, edita, desactiva y elimina tareas con estados de carga y error.",
 diff --git a/webui/src/dev/gallery/locales/previews/fr.json b/webui/src/dev/gallery/locales/previews/fr.json
-index 721a496d3..3dfb6694c 100644
+index 8cba9be64..4827c8e9c 100644
 --- a/webui/src/dev/gallery/locales/previews/fr.json
 +++ b/webui/src/dev/gallery/locales/previews/fr.json
 @@ -237,6 +237,12 @@
@@ -2661,7 +2669,7 @@ index 721a496d3..3dfb6694c 100644
      "title": "SessionInfoPopoverView · Automatisations de session",
      "description": "Consultez, modifiez, désactivez et supprimez des tâches, avec chargement et erreurs.",
 diff --git a/webui/src/dev/gallery/locales/previews/he.json b/webui/src/dev/gallery/locales/previews/he.json
-index d9f7bcde1..5df8030ec 100644
+index 81b2fb413..3fd0330d6 100644
 --- a/webui/src/dev/gallery/locales/previews/he.json
 +++ b/webui/src/dev/gallery/locales/previews/he.json
 @@ -237,6 +237,12 @@
@@ -2678,7 +2686,7 @@ index d9f7bcde1..5df8030ec 100644
      "title": "SessionInfoPopoverView: אוטומציות בשיחה",
      "description": "צפייה במשימות, עריכה, השבתה ומחיקה, כולל מצבי טעינה ושגיאה.",
 diff --git a/webui/src/dev/gallery/locales/previews/id.json b/webui/src/dev/gallery/locales/previews/id.json
-index 7284aa389..a635cd16d 100644
+index 4be632079..ded71ba3b 100644
 --- a/webui/src/dev/gallery/locales/previews/id.json
 +++ b/webui/src/dev/gallery/locales/previews/id.json
 @@ -237,6 +237,12 @@
@@ -2695,7 +2703,7 @@ index 7284aa389..a635cd16d 100644
      "title": "SessionInfoPopoverView · Otomatisasi sesi",
      "description": "Lihat, edit, nonaktifkan, dan hapus tugas dengan status pemuatan dan kesalahan.",
 diff --git a/webui/src/dev/gallery/locales/previews/ja.json b/webui/src/dev/gallery/locales/previews/ja.json
-index 3c9d623d2..1f9839feb 100644
+index 563e3b6eb..f38be6cc6 100644
 --- a/webui/src/dev/gallery/locales/previews/ja.json
 +++ b/webui/src/dev/gallery/locales/previews/ja.json
 @@ -237,6 +237,12 @@
@@ -2712,7 +2720,7 @@ index 3c9d623d2..1f9839feb 100644
      "title": "SessionInfoPopoverView · セッションの自動化",
      "description": "タスクの表示、編集、無効化、削除と読み込み・エラー状態を試せます。",
 diff --git a/webui/src/dev/gallery/locales/previews/ko.json b/webui/src/dev/gallery/locales/previews/ko.json
-index fde1318ac..a17f0bff4 100644
+index df97f420c..dbd9379a4 100644
 --- a/webui/src/dev/gallery/locales/previews/ko.json
 +++ b/webui/src/dev/gallery/locales/previews/ko.json
 @@ -237,6 +237,12 @@
@@ -2729,7 +2737,7 @@ index fde1318ac..a17f0bff4 100644
      "title": "SessionInfoPopoverView · 세션 자동화",
      "description": "작업 조회, 편집, 비활성화, 삭제와 로딩·오류 상태를 시험합니다.",
 diff --git a/webui/src/dev/gallery/locales/previews/pt-BR.json b/webui/src/dev/gallery/locales/previews/pt-BR.json
-index d0c9f4943..37245e85f 100644
+index c03fa2c01..fe33904d7 100644
 --- a/webui/src/dev/gallery/locales/previews/pt-BR.json
 +++ b/webui/src/dev/gallery/locales/previews/pt-BR.json
 @@ -237,6 +237,12 @@
@@ -2746,7 +2754,7 @@ index d0c9f4943..37245e85f 100644
      "title": "SessionInfoPopoverView · Automações da sessão",
      "description": "Veja, edite, desative e exclua tarefas com estados de carregamento e erro.",
 diff --git a/webui/src/dev/gallery/locales/previews/ru.json b/webui/src/dev/gallery/locales/previews/ru.json
-index b7524bc39..ae610c6c2 100644
+index beb836d89..81c3821e9 100644
 --- a/webui/src/dev/gallery/locales/previews/ru.json
 +++ b/webui/src/dev/gallery/locales/previews/ru.json
 @@ -237,6 +237,12 @@
@@ -2763,7 +2771,7 @@ index b7524bc39..ae610c6c2 100644
      "title": "SessionInfoPopoverView · Автоматизации чата",
      "description": "Просмотр, редактирование, отключение и удаление задач с состояниями загрузки и ошибки.",
 diff --git a/webui/src/dev/gallery/locales/previews/vi.json b/webui/src/dev/gallery/locales/previews/vi.json
-index 1f4de0ed0..b8b4311c3 100644
+index 1302e5116..64049f699 100644
 --- a/webui/src/dev/gallery/locales/previews/vi.json
 +++ b/webui/src/dev/gallery/locales/previews/vi.json
 @@ -237,6 +237,12 @@
@@ -2780,7 +2788,7 @@ index 1f4de0ed0..b8b4311c3 100644
      "title": "SessionInfoPopoverView · Tác vụ tự động của phiên",
      "description": "Xem, sửa, tắt và xóa tác vụ với trạng thái đang tải và lỗi.",
 diff --git a/webui/src/dev/gallery/locales/previews/zh-CN.json b/webui/src/dev/gallery/locales/previews/zh-CN.json
-index a5e3c31d1..088e8969c 100644
+index bd984edce..c63beaa7e 100644
 --- a/webui/src/dev/gallery/locales/previews/zh-CN.json
 +++ b/webui/src/dev/gallery/locales/previews/zh-CN.json
 @@ -237,6 +237,12 @@
@@ -2797,7 +2805,7 @@ index a5e3c31d1..088e8969c 100644
      "title": "SessionInfoPopoverView · 会话任务",
      "description": "查看、编辑、停用和删除会话任务。",
 diff --git a/webui/src/dev/gallery/locales/previews/zh-TW.json b/webui/src/dev/gallery/locales/previews/zh-TW.json
-index c8486669e..16c3111b9 100644
+index f411da64f..95d3a5a44 100644
 --- a/webui/src/dev/gallery/locales/previews/zh-TW.json
 +++ b/webui/src/dev/gallery/locales/previews/zh-TW.json
 @@ -237,6 +237,12 @@
@@ -2875,10 +2883,10 @@ index 000000000..cbf6ea0e3
 +  return { state, open, close, setWidth };
 +}
 diff --git a/webui/src/i18n/locales/en/common.json b/webui/src/i18n/locales/en/common.json
-index d0dcb672c..5689b9a85 100644
+index 149b5ae2a..8e1bc9a12 100644
 --- a/webui/src/i18n/locales/en/common.json
 +++ b/webui/src/i18n/locales/en/common.json
-@@ -2083,6 +2083,7 @@
+@@ -2156,6 +2156,7 @@
        "editing": "Editing",
        "command": "Running command",
        "webSearch": "Searching web",
@@ -2886,7 +2894,7 @@ index d0dcb672c..5689b9a85 100644
        "webFetch": "Reading page",
        "subagent": "Running subtask",
        "mcp": "Calling {{name}}",
-@@ -2436,6 +2437,19 @@
+@@ -2511,6 +2512,19 @@
      "resize": "Resize file preview",
      "truncated": "Preview is truncated because this file is large."
    },
@@ -2907,10 +2915,10 @@ index d0dcb672c..5689b9a85 100644
      "fallbackLanguage": "code",
      "copyAria": "Copy code",
 diff --git a/webui/src/i18n/locales/es/common.json b/webui/src/i18n/locales/es/common.json
-index 0bd0fbb86..4ccf746d2 100644
+index 35f0c3030..d445af31d 100644
 --- a/webui/src/i18n/locales/es/common.json
 +++ b/webui/src/i18n/locales/es/common.json
-@@ -2349,6 +2349,7 @@
+@@ -2423,6 +2423,7 @@
        "editing": "Editando",
        "command": "Ejecutando comando",
        "webSearch": "Buscando en la web",
@@ -2918,7 +2926,7 @@ index 0bd0fbb86..4ccf746d2 100644
        "webFetch": "Leyendo página",
        "subagent": "Ejecutando subtarea",
        "mcp": "Llamando a {{name}}",
-@@ -2436,6 +2437,19 @@
+@@ -2511,6 +2512,19 @@
      "resize": "Cambiar el tamaño de la vista previa",
      "truncated": "La vista previa está truncada porque el archivo es grande."
    },
@@ -2939,10 +2947,10 @@ index 0bd0fbb86..4ccf746d2 100644
      "fallbackLanguage": "código",
      "copyAria": "Copiar código",
 diff --git a/webui/src/i18n/locales/fr/common.json b/webui/src/i18n/locales/fr/common.json
-index 09714106e..2dcac8119 100644
+index db1cd3702..305000b58 100644
 --- a/webui/src/i18n/locales/fr/common.json
 +++ b/webui/src/i18n/locales/fr/common.json
-@@ -2349,6 +2349,7 @@
+@@ -2423,6 +2423,7 @@
        "editing": "Modification",
        "command": "Exécution de commande",
        "webSearch": "Recherche web",
@@ -2950,7 +2958,7 @@ index 09714106e..2dcac8119 100644
        "webFetch": "Lecture de page",
        "subagent": "Sous-tâche en cours",
        "mcp": "Appel à {{name}}",
-@@ -2436,6 +2437,19 @@
+@@ -2511,6 +2512,19 @@
      "resize": "Redimensionner l’aperçu du fichier",
      "truncated": "L’aperçu est tronqué car le fichier est volumineux."
    },
@@ -2971,10 +2979,10 @@ index 09714106e..2dcac8119 100644
      "fallbackLanguage": "code",
      "copyAria": "Copier le code",
 diff --git a/webui/src/i18n/locales/he/common.json b/webui/src/i18n/locales/he/common.json
-index 07a76115c..a1cddee18 100644
+index 9b4c48523..21ef00618 100644
 --- a/webui/src/i18n/locales/he/common.json
 +++ b/webui/src/i18n/locales/he/common.json
-@@ -2354,6 +2354,7 @@
+@@ -2428,6 +2428,7 @@
        "editing": "עורך",
        "command": "מריץ פקודה",
        "webSearch": "מחפש ברשת",
@@ -2982,7 +2990,7 @@ index 07a76115c..a1cddee18 100644
        "webFetch": "קורא דף",
        "subagent": "מריץ משימת משנה",
        "mcp": "קורא ל-{{name}}",
-@@ -2445,6 +2446,19 @@
+@@ -2520,6 +2521,19 @@
      "resize": "שינוי גודל תצוגת הקובץ",
      "truncated": "התצוגה מקוצרת בגלל גודל הקובץ."
    },
@@ -3003,10 +3011,10 @@ index 07a76115c..a1cddee18 100644
      "fallbackLanguage": "קוד",
      "copyAria": "העתקת קוד",
 diff --git a/webui/src/i18n/locales/id/common.json b/webui/src/i18n/locales/id/common.json
-index eb47719c8..f168d8cd2 100644
+index 8c4c46a5f..a0e83af64 100644
 --- a/webui/src/i18n/locales/id/common.json
 +++ b/webui/src/i18n/locales/id/common.json
-@@ -2349,6 +2349,7 @@
+@@ -2423,6 +2423,7 @@
        "editing": "Mengedit",
        "command": "Menjalankan perintah",
        "webSearch": "Mencari di web",
@@ -3014,7 +3022,7 @@ index eb47719c8..f168d8cd2 100644
        "webFetch": "Membaca halaman",
        "subagent": "Menjalankan subtugas",
        "mcp": "Memanggil {{name}}",
-@@ -2436,6 +2437,19 @@
+@@ -2511,6 +2512,19 @@
      "resize": "Ubah ukuran pratinjau file",
      "truncated": "Pratinjau dipotong karena file ini besar."
    },
@@ -3035,10 +3043,10 @@ index eb47719c8..f168d8cd2 100644
      "fallbackLanguage": "kode",
      "copyAria": "Salin kode",
 diff --git a/webui/src/i18n/locales/ja/common.json b/webui/src/i18n/locales/ja/common.json
-index 3e0905c2b..39084d9ec 100644
+index 60d0bc814..e94234619 100644
 --- a/webui/src/i18n/locales/ja/common.json
 +++ b/webui/src/i18n/locales/ja/common.json
-@@ -2349,6 +2349,7 @@
+@@ -2423,6 +2423,7 @@
        "editing": "編集中",
        "command": "コマンド実行中",
        "webSearch": "ウェブ検索中",
@@ -3046,7 +3054,7 @@ index 3e0905c2b..39084d9ec 100644
        "webFetch": "ページ読み込み中",
        "subagent": "サブタスク実行中",
        "mcp": "{{name}} を呼び出し中",
-@@ -2436,6 +2437,19 @@
+@@ -2511,6 +2512,19 @@
      "resize": "ファイルプレビューの幅を変更",
      "truncated": "ファイルが大きいため、プレビューは途中まで表示されています。"
    },
@@ -3067,10 +3075,10 @@ index 3e0905c2b..39084d9ec 100644
      "fallbackLanguage": "コード",
      "copyAria": "コードをコピー",
 diff --git a/webui/src/i18n/locales/ko/common.json b/webui/src/i18n/locales/ko/common.json
-index 2f3b4d9e3..423358758 100644
+index c8a9f964b..cde89f420 100644
 --- a/webui/src/i18n/locales/ko/common.json
 +++ b/webui/src/i18n/locales/ko/common.json
-@@ -2349,6 +2349,7 @@
+@@ -2423,6 +2423,7 @@
        "editing": "수정 중",
        "command": "명령 실행 중",
        "webSearch": "웹 검색 중",
@@ -3078,7 +3086,7 @@ index 2f3b4d9e3..423358758 100644
        "webFetch": "페이지 읽는 중",
        "subagent": "하위 작업 실행 중",
        "mcp": "{{name}} 호출 중",
-@@ -2436,6 +2437,19 @@
+@@ -2511,6 +2512,19 @@
      "resize": "파일 미리보기 크기 조절",
      "truncated": "파일이 커서 미리보기가 잘렸습니다."
    },
@@ -3099,10 +3107,10 @@ index 2f3b4d9e3..423358758 100644
      "fallbackLanguage": "코드",
      "copyAria": "코드 복사",
 diff --git a/webui/src/i18n/locales/pt-BR/common.json b/webui/src/i18n/locales/pt-BR/common.json
-index 314965452..68a051b9f 100644
+index bf7ba354c..07655bd22 100644
 --- a/webui/src/i18n/locales/pt-BR/common.json
 +++ b/webui/src/i18n/locales/pt-BR/common.json
-@@ -2349,6 +2349,7 @@
+@@ -2423,6 +2423,7 @@
        "editing": "Editando",
        "command": "Executando comando",
        "webSearch": "Buscando na web",
@@ -3110,7 +3118,7 @@ index 314965452..68a051b9f 100644
        "webFetch": "Lendo página",
        "subagent": "Executando subtarefa",
        "mcp": "Chamando {{name}}",
-@@ -2436,6 +2437,19 @@
+@@ -2511,6 +2512,19 @@
      "resize": "Redimensionar pré-visualização de arquivo",
      "truncated": "A pré-visualização foi truncada porque este arquivo é grande."
    },
@@ -3131,10 +3139,10 @@ index 314965452..68a051b9f 100644
      "fallbackLanguage": "código",
      "copyAria": "Copiar código",
 diff --git a/webui/src/i18n/locales/ru/common.json b/webui/src/i18n/locales/ru/common.json
-index d055178bb..88594246f 100644
+index 8c65cd41d..54daff61a 100644
 --- a/webui/src/i18n/locales/ru/common.json
 +++ b/webui/src/i18n/locales/ru/common.json
-@@ -2085,6 +2085,7 @@
+@@ -2158,6 +2158,7 @@
        "editing": "Редактирует",
        "command": "Выполняет команду",
        "webSearch": "Ищет в интернете",
@@ -3142,7 +3150,7 @@ index d055178bb..88594246f 100644
        "webFetch": "Читает страницу",
        "subagent": "Выполняет подзадачу",
        "mcp": "Вызывает {{name}}",
-@@ -2454,6 +2455,19 @@
+@@ -2529,6 +2530,19 @@
      "resize": "Изменить размер предпросмотра",
      "truncated": "Содержимое предпросмотра обрезано из-за большого размера файла."
    },
@@ -3163,10 +3171,10 @@ index d055178bb..88594246f 100644
      "fallbackLanguage": "код",
      "copyAria": "Копировать код",
 diff --git a/webui/src/i18n/locales/vi/common.json b/webui/src/i18n/locales/vi/common.json
-index 64a9c0e05..c5d150afb 100644
+index a392be4c3..c749c1774 100644
 --- a/webui/src/i18n/locales/vi/common.json
 +++ b/webui/src/i18n/locales/vi/common.json
-@@ -2349,6 +2349,7 @@
+@@ -2423,6 +2423,7 @@
        "editing": "Đang sửa",
        "command": "Đang chạy lệnh",
        "webSearch": "Đang tìm web",
@@ -3174,7 +3182,7 @@ index 64a9c0e05..c5d150afb 100644
        "webFetch": "Đang đọc trang",
        "subagent": "Đang chạy tác vụ con",
        "mcp": "Đang gọi {{name}}",
-@@ -2436,6 +2437,19 @@
+@@ -2511,6 +2512,19 @@
      "resize": "Đổi kích thước bản xem trước tệp",
      "truncated": "Bản xem trước bị cắt vì tệp này lớn."
    },
@@ -3195,10 +3203,10 @@ index 64a9c0e05..c5d150afb 100644
      "fallbackLanguage": "mã",
      "copyAria": "Sao chép mã",
 diff --git a/webui/src/i18n/locales/zh-CN/common.json b/webui/src/i18n/locales/zh-CN/common.json
-index d2d1b4718..2a0e17250 100644
+index a53a392b3..62b9fe4ab 100644
 --- a/webui/src/i18n/locales/zh-CN/common.json
 +++ b/webui/src/i18n/locales/zh-CN/common.json
-@@ -2082,6 +2082,7 @@
+@@ -2155,6 +2155,7 @@
        "editing": "编辑中",
        "command": "运行命令",
        "webSearch": "搜索网页",
@@ -3206,7 +3214,7 @@ index d2d1b4718..2a0e17250 100644
        "webFetch": "读取网页",
        "subagent": "运行子代理",
        "mcp": "调用 {{name}}",
-@@ -2436,6 +2437,19 @@
+@@ -2511,6 +2512,19 @@
      "resize": "调整文件预览宽度",
      "truncated": "文件较大，当前只显示前半部分预览。"
    },
@@ -3227,10 +3235,10 @@ index d2d1b4718..2a0e17250 100644
      "fallbackLanguage": "代码",
      "copyAria": "复制代码",
 diff --git a/webui/src/i18n/locales/zh-TW/common.json b/webui/src/i18n/locales/zh-TW/common.json
-index 58ac89487..94adbbb55 100644
+index 38baccafb..7609f9c62 100644
 --- a/webui/src/i18n/locales/zh-TW/common.json
 +++ b/webui/src/i18n/locales/zh-TW/common.json
-@@ -2349,6 +2349,7 @@
+@@ -2423,6 +2423,7 @@
        "editing": "編輯中",
        "command": "執行命令",
        "webSearch": "搜尋網頁",
@@ -3238,7 +3246,7 @@ index 58ac89487..94adbbb55 100644
        "webFetch": "讀取網頁",
        "subagent": "執行子代理",
        "mcp": "呼叫 {{name}}",
-@@ -2436,6 +2437,19 @@
+@@ -2511,6 +2512,19 @@
      "resize": "調整檔案預覽寬度",
      "truncated": "檔案較大，因此預覽內容已截斷。"
    },
@@ -3278,10 +3286,10 @@ index 000000000..7dbfc5c57
 @@ -0,0 +1 @@
 +<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M8.74 2.5c1.83 0 2.75 0 3.42 0.41a2.8 2.8 0 0 1 0.93 0.93c0.41 0.67 0.41 1.59 0.41 3.42L13.5 8.74c0 1.83 0 2.75-0.41 3.42a2.8 2.8 0 0 1-0.93 0.93c-0.67 0.41-1.59 0.41-3.42 0.41L7.26 13.5c-1.83 0-2.75 0-3.42-0.41a2.8 2.8 0 0 1-0.93-0.93c-0.41-0.67-0.41-1.59-0.41-3.42L2.5 7.26c0-1.83 0-2.75 0.41-3.42a2.8 2.8 0 0 1 0.93-0.93c0.67-0.41 1.59-0.41 3.42-0.41Z"/><path d="M2.5 6.5H13.5" fill="none"/><circle cx="4.75" cy="4.5" r="0.75" fill="currentColor" stroke="none"/><circle cx="6.9" cy="4.5" r="0.75" fill="currentColor" stroke="none"/></svg>
 diff --git a/webui/src/lib/api.ts b/webui/src/lib/api.ts
-index 25d07e82e..928604ded 100644
+index 0baae57e9..77fd1f912 100644
 --- a/webui/src/lib/api.ts
 +++ b/webui/src/lib/api.ts
-@@ -685,6 +685,15 @@ export async function fetchFilePreviewAvailability(
+@@ -760,6 +760,15 @@ export async function fetchFilePreviewAvailability(
    return payload.available !== false;
  }
  
@@ -3298,10 +3306,10 @@ index 25d07e82e..928604ded 100644
    token: string,
    key: string,
 diff --git a/webui/src/lib/types.ts b/webui/src/lib/types.ts
-index 34be96d12..af2288603 100644
+index a8038c8ca..9a7bf5f11 100644
 --- a/webui/src/lib/types.ts
 +++ b/webui/src/lib/types.ts
-@@ -1916,6 +1916,14 @@ export type FilePreviewPayload = FilePreviewMetadata & (
+@@ -1837,6 +1837,14 @@ export type FilePreviewPayload = FilePreviewMetadata & (
    | { kind: "image"; mime_type: string; data_url: string }
  );
  
@@ -3314,8 +3322,8 @@ index 34be96d12..af2288603 100644
 +}
 +
  export type Outbound =
-   | { type: "new_chat"; workspace_scope?: WorkspaceScopePayload; request_id?: string }
-   | { type: "new_temporary_chat"; request_id?: string }
+   | import("../../../packages/client-core/gateway-requests").GatewayRequest
+   | { type: "attach"; chat_id: string; include_streams?: true }
 diff --git a/webui/src/tests/browser-handoff.test.tsx b/webui/src/tests/browser-handoff.test.tsx
 new file mode 100644
 index 000000000..bfa27bc23
@@ -3601,7 +3609,7 @@ index 000000000..92870844c
 +  }
 +}
 diff --git a/webui/vite.config.ts b/webui/vite.config.ts
-index a43542cdc..a6dc31e37 100644
+index 1e7529e7a..e2483dcd0 100644
 --- a/webui/vite.config.ts
 +++ b/webui/vite.config.ts
 @@ -193,6 +193,7 @@ export default defineConfig(({ mode }) => {
@@ -3623,3 +3631,6 @@ index a43542cdc..a6dc31e37 100644
      worker: { format: "es", plugins: () => [specializePierreDiffWorker()] },
      build: {
        outDir: path.resolve(__dirname, "../nanobot/web/dist"),
+-- 
+2.55.0.windows.5
+

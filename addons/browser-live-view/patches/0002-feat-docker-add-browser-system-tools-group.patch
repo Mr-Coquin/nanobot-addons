@@ -1,7 +1,7 @@
-From e3fd57b9d11087bf4d263d353e75d1034870d6e9 Mon Sep 17 00:00:00 2001
+From 0f55f99153fbd83b18893de460b655b2b2b3c33b Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 18:23:19 +0200
-Subject: [PATCH 2/7] feat(docker): add browser system tools group
+Subject: [PATCH 2/8] feat(docker): add browser system tools group
 
 Installs Node.js, Playwright MCP and its matching headless Chromium,
 plus a nanobot-browser-mcp wrapper for tools.mcpServers.
@@ -94,3 +94,6 @@ index 16d81dcf3..269e92ea8 100644
          *)
              echo "Unknown NANOBOT_SYSTEM_TOOLS entry: $tool" >&2
              exit 1
+-- 
+2.55.0.windows.5
+

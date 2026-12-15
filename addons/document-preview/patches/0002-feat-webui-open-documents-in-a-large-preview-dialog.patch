@@ -1,4 +1,4 @@
-From b29d60e0934d719d4b74485851a69d6a49332513 Mon Sep 17 00:00:00 2001
+From 09d4d938e1871b44c2ece6813294193d3a55b13d Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 22:11:58 +0200
 Subject: [PATCH 2/3] feat(webui): open documents in a large preview dialog
@@ -424,7 +424,7 @@ index edc6cd8f4..f1d917c6f 100644
 -  );
 -}
 diff --git a/webui/src/components/thread/ThreadShell.tsx b/webui/src/components/thread/ThreadShell.tsx
-index 2b467d6b6..e8f6d7fb7 100644
+index 1db7043ca..6cb056d08 100644
 --- a/webui/src/components/thread/ThreadShell.tsx
 +++ b/webui/src/components/thread/ThreadShell.tsx
 @@ -8,6 +8,7 @@ import { composerUsageSnapshots, type ComposerUsageSnapshot } from "@/lib/model-
@@ -435,7 +435,7 @@ index 2b467d6b6..e8f6d7fb7 100644
  import { FilePreviewPanel } from "@/components/FilePreviewPanel";
  import { PreviewPane } from "@/components/PreviewPane";
  import { FileActionsProvider } from "@/components/FileActions";
-@@ -67,7 +68,7 @@ import {
+@@ -71,7 +72,7 @@ import {
    listSlashCommands,
    type SearchMessageTarget,
  } from "@/lib/api";
@@ -444,17 +444,17 @@ index 2b467d6b6..e8f6d7fb7 100644
  import {
    CLI_APPS_CHANGED_EVENT,
    installedCliAppsFromPayload,
-@@ -518,6 +519,9 @@ function ThreadShellContent({
-   const activePreview = contextSidebarOpen ? undefined : visiblePreview.tabs.find((tab) => tab.id === visiblePreview.activeId);
+@@ -533,6 +534,9 @@ function ThreadShellContent({
+   const activePreview = (contextSidebarOpen || subagentSidebarOpen) ? undefined : visiblePreview.tabs.find((tab) => tab.id === visiblePreview.activeId);
    const previewOpen = Boolean(activePreview);
-   const sidebarOpen = previewOpen || contextSidebarOpen;
+   const sidebarOpen = previewOpen || contextSidebarOpen || subagentSidebarOpen;
 +  const [documentPreviewPath, setDocumentPreviewPath] = useState<string | null>(null);
 +  // A document dialog belongs to one session; drop it when the active session changes.
 +  useEffect(() => { setDocumentPreviewPath(null); }, [previewSessionKey]);
    const [localComposerHost, setLocalComposerHost] = useState<HTMLDivElement | null>(null);
    const [composerMount] = useState(() => document.createElement("div"));
    const inlineComposer = composerPortalTarget === undefined || (!multiplePanes && sidebarOpen && composerActive);
-@@ -1334,10 +1338,15 @@ function ThreadShellContent({
+@@ -1372,12 +1376,17 @@ function ThreadShellContent({
    }, [cancelPreviewResize]);
  
    const handleOpenFilePreview = useCallback((path: string) => {
@@ -464,6 +464,8 @@ index 2b467d6b6..e8f6d7fb7 100644
 +      return;
 +    }
      setContextSidebarOpen(false);
+     setSubagentSidebarOpen(false);
+     setSubagentDismissToken((token) => token + 1);
      cancelPreviewClose();
      openFile(path);
 -  }, [cancelPreviewClose, openFile]);
@@ -471,7 +473,7 @@ index 2b467d6b6..e8f6d7fb7 100644
  
    const handleContextSidebarOpenChange = useCallback((open: boolean) => {
      if (open) {
-@@ -1792,6 +1801,17 @@ function ThreadShellContent({
+@@ -1951,6 +1960,17 @@ function ThreadShellContent({
          </FileActionsProvider>
          </ToastProvider>
        ) : null}
@@ -703,10 +705,10 @@ index 59061cda1..7f32741dd 100644
      const onOpenFilePreview = vi.fn();
      render(
 diff --git a/webui/src/tests/thread-shell.test.tsx b/webui/src/tests/thread-shell.test.tsx
-index aff46bc97..b12d34707 100644
+index 38cf1b75a..73a9c28f0 100644
 --- a/webui/src/tests/thread-shell.test.tsx
 +++ b/webui/src/tests/thread-shell.test.tsx
-@@ -700,7 +700,7 @@ describe("ThreadShell", () => {
+@@ -705,7 +705,7 @@ describe("ThreadShell", () => {
          expect(notice.closest('[data-toast-viewport="thread"]')).not.toBeNull();
          expect(editor).not.toHaveAttribute("aria-invalid", "true");
          expect(editor).toHaveValue(text);
@@ -715,7 +717,7 @@ index aff46bc97..b12d34707 100644
        }
        await resetThreadSubtest();
      }
-@@ -1781,6 +1781,57 @@ describe("ThreadShell", () => {
+@@ -1641,6 +1641,57 @@ describe("ThreadShell", () => {
      }
    });
  
@@ -770,6 +772,9 @@ index aff46bc97..b12d34707 100644
 +    await resetThreadSubtest();
 +  });
 +
-   it("hides assistant-only actions until turn_end, keeps title static, and waits for parent settings with failure retry", async () => {
-     // Hides actions for a complete assistant-only message until turn_end.
+   it("allows copying an automation reply before turn_end, keeps title static, and waits for parent settings with failure retry", async () => {
      {
+       const client = makeClient();
+-- 
+2.55.0.windows.5
+

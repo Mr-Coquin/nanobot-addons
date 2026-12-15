@@ -1,7 +1,7 @@
-From 63c156800cb2b0a71d28c3cb06baadfa97665184 Mon Sep 17 00:00:00 2001
+From 06ab42662d45e37e1da39c4090d0462a3eb3c85d Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 23:13:23 +0200
-Subject: [PATCH 3/5] feat(webui): start read-aloud on the first sentence
+Subject: [PATCH 3/6] feat(webui): start read-aloud on the first sentence
 
 Split replies into a short first piece and larger follow-ups that are
 synthesized while the previous one plays. Audio starts after about a
@@ -176,3 +176,6 @@ index 04c385bed..a61e16a5a 100644
 +    expect(speechChunks("   ", 1500)).toEqual([]);
 +  });
  });
+-- 
+2.55.0.windows.5
+

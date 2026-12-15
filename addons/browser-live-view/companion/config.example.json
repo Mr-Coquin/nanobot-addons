@@ -1,0 +1,14 @@
+{
+  "tools": {
+    "mcpServers": {
+      "browser": {
+        "type": "streamableHttp",
+        "url": "http://nanobot-browser:8931/mcp",
+        "toolTimeout": 120
+      }
+    },
+    "ssrfWhitelist": [
+      "172.18.0.0/16"
+    ]
+  }
+}

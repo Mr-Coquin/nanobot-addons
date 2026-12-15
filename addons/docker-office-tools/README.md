@@ -1,16 +1,20 @@
 # 📑 Office tools for Docker
 
-[![status](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7215)
+[![status](https://img.shields.io/badge/status-declined_upstream-red.svg)](https://github.com/HKUDS/nanobot/issues/7215)
 
-A Docker build extra that puts headless LibreOffice and a set of fonts inside your nanobot image, so documents can be converted, read and rendered without leaving the container.
+A standalone `Dockerfile` overlay that adds headless **LibreOffice** (`writer`, `calc`, `impress`) and fonts on top of any Debian-based nanobot Docker image, without patching nanobot itself.
 
-**Upstream proposal:** [HKUDS/nanobot#7215](https://github.com/HKUDS/nanobot/issues/7215)
+**Upstream discussion:** [HKUDS/nanobot#7215](https://github.com/HKUDS/nanobot/issues/7215) (closed as out of core scope; maintainers recommend layering a custom `Dockerfile` on top of the nanobot image).
 
 ## What it does
 
-- Adds a `NANOBOT_SYSTEM_TOOLS` build argument to the nanobot Dockerfile: a comma-separated list of optional tool groups, installed at build time by `scripts/docker_system_tools.sh`. An empty list installs nothing, so the default image is unchanged.
-- Adds the `office` group: headless LibreOffice Writer, Calc and Impress (the `-nogui` variants, no Java, no X11/GTK) with fonts covering Latin, Cyrillic and Greek — DejaVu, Liberation 2, and Carlito/Caladea, which are metric-compatible with Calibri/Cambria.
-- The agent converts documents from the shell, for example `soffice --headless --convert-to pdf --outdir out/ file.docx`; the [document preview](../document-preview/) add-on uses the same binary in the WebUI.
+Layers LibreOffice and fonts on top of `BASE_IMAGE`:
+
+- **Headless LibreOffice** (`libreoffice-writer-nogui`, `libreoffice-calc-nogui`, `libreoffice-impress-nogui`) — no Java, no X11/GTK.
+- **Fonts covering Latin, Cyrillic and Greek** — `fonts-dejavu-core`, `fonts-liberation2`, `fonts-crosextra-carlito`, `fonts-crosextra-caladea` (metric-compatible with Calibri/Cambria).
+- Lets the agent convert documents in the shell (`soffice --headless --convert-to pdf --outdir out/ file.docx`) and powers Office document rendering in the [document preview](../document-preview/) add-on.
+
+Preserves upstream `USER root` + `entrypoint.sh` privilege drop to `nanobot` (UID 1000).
 
 ## Screenshots
 
@@ -18,54 +22,50 @@ A Docker build extra that puts headless LibreOffice and a set of fonts inside yo
 
 ## Install
 
-This add-on is a **patch series** (2 commits) plus one build argument.
+No patches to nanobot's source tree are required. First make sure you have a built base image tagged `nanobot:latest` (for example, inside a nanobot checkout run `docker build -t nanobot:latest .`, or pass your existing base image tag via `BASE_IMAGE`).
 
-| | |
-|---|---|
-| Pinned nanobot commit | [`a7c06ad33`](https://github.com/HKUDS/nanobot/commit/a7c06ad336fbadc7100c45dab7ebe361ecfaa51f) (12 Dec 2026) |
-| Patches | [`patches/`](patches/) — the `NANOBOT_SYSTEM_TOOLS` hook, the `office` group |
-| Image size | about +600 MB |
+### Option A: `docker build`
 
-1. Get nanobot at the pinned commit and apply the patches:
+```bash
+docker build \
+  --build-arg BASE_IMAGE=nanobot:latest \
+  -t nanobot:office \
+  -f /path/to/nanobot-addons/addons/docker-office-tools/Dockerfile \
+  /path/to/nanobot-addons/addons/docker-office-tools
+```
 
-   ```bash
-   git clone https://github.com/HKUDS/nanobot.git
-   cd nanobot
-   git checkout a7c06ad336fbadc7100c45dab7ebe361ecfaa51f
-   git am /path/to/nanobot-addons/addons/docker-office-tools/patches/*.patch
-   ```
+Then either run `nanobot:office` directly or set `image: nanobot:office` (removing/overriding `build:`) on `nanobot-gateway` in your compose file and run `docker compose up -d`.
 
-2. Build the image with the `office` group and start it:
+### Option B: `docker-compose.override.yml`
 
-   ```bash
-   NANOBOT_SYSTEM_TOOLS=office docker compose build
-   docker compose up -d
-   ```
+Copy [`docker-compose.override.example.yml`](docker-compose.override.example.yml) next to nanobot's `docker-compose.yml`, adjust `context:` and `NANOBOT_BASE_IMAGE`, then build and start:
 
-   The `docker-compose.yml` patch passes the variable through, so several groups can be combined: `NANOBOT_SYSTEM_TOOLS=media,office`.
+```bash
+docker compose -f docker-compose.yml -f docker-compose.override.yml build
+docker compose -f docker-compose.yml -f docker-compose.override.yml up -d
+```
 
-The first patch (`0001-build-docker-add-NANOBOT_SYSTEM_TOOLS-hook-for-optio.patch`, "build(docker): add NANOBOT_SYSTEM_TOOLS hook for optional shell tools") is the **same commit** as in the [browser live view](../browser-live-view/) and [media tools](../docker-media-tools/) add-ons. When you apply several of those add-ons, `git am` the shared hook patch once and skip the duplicate copy in the other folders.
+### Combining with Media tools
 
-See [docs/install-patches.md](../../docs/install-patches.md) for updating and rollback.
+Chain the images using `BASE_IMAGE` (see [media tools](../docker-media-tools/README.md#combining-with-office-tools)).
 
 ## Configuration
 
-None. The tools are present in the agent's shell at build time; there is no runtime setting.
+None. `soffice` / `libreoffice` are available on `PATH` inside the container at runtime.
 
 ## Limits and security notes
 
-- LibreOffice keeps its user profile under `$HOME`, which must be writable by UID 1000; the image sets `HOME=/home/nanobot`.
-- Run concurrent conversions with separate profiles (`-env:UserInstallation=file:///tmp/lo-$$`), otherwise they can block or fail.
-- Fonts cover Latin, Cyrillic and Greek out of the box; for Chinese, Japanese or Korean add `fonts-noto-cjk` to the `office` branch of `scripts/docker_system_tools.sh` and rebuild.
-- An unknown group name fails the build instead of being ignored.
+- LibreOffice stores its user profile under `$HOME`, which must be writable by UID 1000; upstream images set `HOME=/home/nanobot`.
+- Run concurrent conversions with separate profiles (`-env:UserInstallation=file:///tmp/lo-$$`), otherwise parallel `soffice` runs can block or fail.
+- Included fonts cover Latin, Cyrillic and Greek out of the box. For Chinese, Japanese or Korean documents, add `fonts-noto-cjk` to the `apt-get install` list in `Dockerfile` and rebuild.
+- `BASE_IMAGE` must be a Debian-based nanobot image with `apt-get` and upstream's `entrypoint.sh`.
 
 ## Compatibility
 
-| nanobot commit | Status |
+| Base image | Status |
 |---|---|
-| `a7c06ad33` (12 Dec 2026) | Tested |
-| v0.5.0 release | Not tested |
+| Upstream Debian-based `nanobot` images | Compatible (no pinned commit needed) |
 
 ## Uninstall
 
-Rebuild your image from the pristine upstream commit without these patches, as described in [../../docs/install-patches.md](../../docs/install-patches.md). The extra does not touch config or data.
+Switch your compose file back to the original base `nanobot` image (or remove `docker-compose.override.yml`) and run `docker compose up -d`. Config, data and workspaces live outside the image and are untouched.

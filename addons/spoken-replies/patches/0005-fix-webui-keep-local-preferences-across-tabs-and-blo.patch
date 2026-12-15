@@ -1,7 +1,7 @@
-From d65bba71a675c69694cadf151075b5636d53bbb3 Mon Sep 17 00:00:00 2001
+From b734f4eb8aea8ddbea8e72f2a4c2a9e4a678293b Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 23:59:23 +0200
-Subject: [PATCH 5/5] fix(webui): keep local preferences across tabs and
+Subject: [PATCH 5/6] fix(webui): keep local preferences across tabs and
  blocked storage
 
 A tab running an older build rewrote the stored preferences without
@@ -15,11 +15,11 @@ reverting on the next focus or storage event.
  2 files changed, 44 insertions(+)
 
 diff --git a/webui/src/lib/local-preferences.ts b/webui/src/lib/local-preferences.ts
-index 8165c799e..6dbc5a0dd 100644
+index f8ee1a39b..400dfc445 100644
 --- a/webui/src/lib/local-preferences.ts
 +++ b/webui/src/lib/local-preferences.ts
-@@ -43,7 +43,13 @@ function normalizeFileEditDisplayMode(value: unknown): FileEditDisplayMode {
-   return value === "diff" || value === "collapsed_diff" ? value : "summary";
+@@ -50,7 +50,13 @@ function normalizeStreamingTextMode(value: unknown): StreamingTextMode {
+   return value === "word" || value === "phrase" ? value : "letter";
  }
  
 +// Browsers can refuse localStorage writes (private windows, in-app browsers,
@@ -32,7 +32,7 @@ index 8165c799e..6dbc5a0dd 100644
    try {
      const raw = window.localStorage.getItem(LOCAL_PREFS_STORAGE_KEY);
      if (!raw) return DEFAULT_LOCAL_PREFS;
-@@ -72,12 +78,24 @@ export function readLocalPreferences(): LocalPreferences {
+@@ -80,12 +86,24 @@ export function readLocalPreferences(): LocalPreferences {
  
  export function writeLocalPreferences(preferences: LocalPreferences): void {
    try {
@@ -92,3 +92,6 @@ index 663cec375..c4a5c8f7f 100644
 +    window.localStorage.removeItem(key);
 +  });
  });
+-- 
+2.55.0.windows.5
+

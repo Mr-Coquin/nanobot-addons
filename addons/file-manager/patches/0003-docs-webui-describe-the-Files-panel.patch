@@ -1,4 +1,4 @@
-From b351309ae380c65ce5a97416ca41704db9ed00e4 Mon Sep 17 00:00:00 2001
+From 2b0f55d1a7b7392980426795bbb0a1ff01efb448 Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 20:56:19 +0200
 Subject: [PATCH 3/5] docs(webui): describe the Files panel
@@ -68,3 +68,6 @@ index 8116d418b..0383181fd 100644
  ### Model failures
  
  If a model call fails after automatic retries stop, any partial reply is preserved and the WebUI shows why it failed. Click **Continue** to resume from the saved conversation, or open model settings to fix credentials or switch models. Review completed tool calls before continuing, as the model may re-run tools if needed.
+-- 
+2.55.0.windows.5
+

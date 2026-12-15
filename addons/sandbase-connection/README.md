@@ -35,7 +35,7 @@ The exact key names for custom connections follow the [upstream configuration do
 
 ## Alternative: built-in provider patch
 
-If you prefer SandBase as a first-class provider, [`patches/0001-feat-providers-add-SandBase-gateway.patch`](patches/0001-feat-providers-add-SandBase-gateway.patch) (1 commit, pinned nanobot commit [`a7c06ad33`](https://github.com/HKUDS/nanobot/commit/a7c06ad336fbadc7100c45dab7ebe361ecfaa51f), 12 Dec 2026) registers it as a built-in gateway instead:
+If you prefer SandBase as a first-class provider, [`patches/0001-feat-providers-add-SandBase-gateway.patch`](patches/0001-feat-providers-add-SandBase-gateway.patch) (1 commit, pinned nanobot commit [`09f47c568`](https://github.com/HKUDS/nanobot/commit/09f47c5688a094e66cb598c70fbbc820c0cc4c92), 15 Dec 2026) registers it as a built-in gateway instead:
 
 - Adds a `sandbase` entry to the provider registry and `config.json` schema: OpenAI-compatible (Chat Completions and Responses), default base URL `https://api.sandbase.ai/v1`, API key from `SANDBASE_API_KEY` or `providers.sandbase.apiKey`.
 - Model IDs are passed through unchanged, including the `provider/model` path and `:free` variants such as `deepseek/deepseek-v4.1-flash:free`.
@@ -57,7 +57,7 @@ For the recommended recipe, the blocks from [config.example.json](config.example
 | nanobot commit / version | Status |
 |---|---|
 | v0.5.0 | Tested (Chat Completions, config recipe) |
-| `a7c06ad33` (12 Dec 2026) | Patch series tested |
+| `09f47c568` (15 Dec 2026) | Patch series tested — pytest, ruff, typecheck, WebUI build and vitest pass |
 
 ## Uninstall
 

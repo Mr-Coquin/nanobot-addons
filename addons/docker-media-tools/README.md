@@ -1,16 +1,20 @@
 # 🎬 Media tools for Docker
 
-[![status](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7214)
+[![status](https://img.shields.io/badge/status-declined_upstream-red.svg)](https://github.com/HKUDS/nanobot/issues/7214)
 
-A Docker build extra that puts media tools — ffmpeg, Node.js and yt-dlp — inside your nanobot image, so the agent can actually work with audio and video instead of only reading about it.
+A standalone `Dockerfile` overlay that adds media tools — **ffmpeg**, **Node.js 24** and **yt-dlp** — on top of any Debian-based nanobot Docker image, without patching nanobot itself.
 
-**Upstream proposal:** [HKUDS/nanobot#7214](https://github.com/HKUDS/nanobot/issues/7214)
+**Upstream discussion:** [HKUDS/nanobot#7214](https://github.com/HKUDS/nanobot/issues/7214) (closed as out of core scope; maintainers recommend layering a custom `Dockerfile` on top of the nanobot image).
 
 ## What it does
 
-- Adds a `NANOBOT_SYSTEM_TOOLS` build argument to the nanobot Dockerfile: a comma-separated list of optional tool groups, installed at build time by `scripts/docker_system_tools.sh`. An empty list installs nothing, so the default image is unchanged.
-- Adds the `media` group: **ffmpeg** (convert, cut, transcode and inspect audio and video), **Node.js 24** with npm and npx (downloaded from nodejs.org and verified against the release's SHASUMS256.txt), and a pinned, checksum-verified **yt-dlp** binary for downloading media from supported sites.
-- ffmpeg is also used by the [spoken replies](../spoken-replies/) add-on when it is on `PATH`.
+Layers three tools into `/usr/local` and `/usr/bin` on top of `BASE_IMAGE`:
+
+- **ffmpeg** — convert, cut, transcode and inspect audio and video (also used by the [spoken replies](../spoken-replies/) add-on when present on `PATH`).
+- **Node.js 24** (`node`, `npm`, `npx`) — downloaded from `nodejs.org`, verified against `SHASUMS256.txt`, and unpacked with `--no-same-owner` so `/usr/local` stays owned by `root`.
+- **yt-dlp** — pinned, SHA-256 verified standalone binary (`YT_DLP_VERSION=2026.12.06`) for downloading media from supported sites.
+
+Preserves upstream `USER root` + `entrypoint.sh` privilege drop to `nanobot` (UID 1000).
 
 ## Screenshots
 
@@ -18,54 +22,54 @@ A Docker build extra that puts media tools — ffmpeg, Node.js and yt-dlp — in
 
 ## Install
 
-This add-on is a **patch series** (2 commits) plus one build argument.
+No patches to nanobot's source tree are required. First make sure you have a built base image tagged `nanobot:latest` (for example, inside a nanobot checkout run `docker build -t nanobot:latest .`, or pass your existing base image tag via `BASE_IMAGE`).
 
-| | |
-|---|---|
-| Pinned nanobot commit | [`a7c06ad33`](https://github.com/HKUDS/nanobot/commit/a7c06ad336fbadc7100c45dab7ebe361ecfaa51f) (12 Dec 2026) |
-| Patches | [`patches/`](patches/) — the `NANOBOT_SYSTEM_TOOLS` hook, the `media` group |
-| Image size | about +1 GB |
-| Architectures | amd64, arm64 (Node.js and yt-dlp downloads) |
+### Option A: `docker build`
 
-1. Get nanobot at the pinned commit and apply the patches:
+```bash
+docker build \
+  --build-arg BASE_IMAGE=nanobot:latest \
+  -t nanobot:media \
+  -f /path/to/nanobot-addons/addons/docker-media-tools/Dockerfile \
+  /path/to/nanobot-addons/addons/docker-media-tools
+```
 
-   ```bash
-   git clone https://github.com/HKUDS/nanobot.git
-   cd nanobot
-   git checkout a7c06ad336fbadc7100c45dab7ebe361ecfaa51f
-   git am /path/to/nanobot-addons/addons/docker-media-tools/patches/*.patch
-   ```
+Then either run `nanobot:media` directly or set `image: nanobot:media` (removing/overriding `build:`) on `nanobot-gateway` in your compose file and run `docker compose up -d`.
 
-2. Build the image with the `media` group and start it:
+### Option B: `docker-compose.override.yml`
 
-   ```bash
-   NANOBOT_SYSTEM_TOOLS=media docker compose build
-   docker compose up -d
-   ```
+Copy [`docker-compose.override.example.yml`](docker-compose.override.example.yml) next to nanobot's `docker-compose.yml`, adjust `context:` and `NANOBOT_BASE_IMAGE`, then build and start:
 
-   The `docker-compose.yml` patch passes the variable through, so several groups can be combined: `NANOBOT_SYSTEM_TOOLS=media,office`.
+```bash
+docker compose -f docker-compose.yml -f docker-compose.override.yml build
+docker compose -f docker-compose.yml -f docker-compose.override.yml up -d
+```
 
-The first patch (`0001-build-docker-add-NANOBOT_SYSTEM_TOOLS-hook-for-optio.patch`, "build(docker): add NANOBOT_SYSTEM_TOOLS hook for optional shell tools") is the **same commit** as in the [browser live view](../browser-live-view/) and [office tools](../docker-office-tools/) add-ons. When you apply several of those add-ons, `git am` the shared hook patch once and skip the duplicate copy in the other folders.
+### Combining with Office tools
 
-See [docs/install-patches.md](../../docs/install-patches.md) for updating and rollback.
+Chain the images using `BASE_IMAGE`:
+
+```bash
+docker build --build-arg BASE_IMAGE=nanobot:latest -t nanobot:office -f addons/docker-office-tools/Dockerfile addons/docker-office-tools
+docker build --build-arg BASE_IMAGE=nanobot:office -t nanobot:media-office -f addons/docker-media-tools/Dockerfile addons/docker-media-tools
+```
 
 ## Configuration
 
-None. The tools are present in the agent's shell at build time; there is no runtime setting.
+None. The tools are available on `PATH` inside the container at runtime.
 
 ## Limits and security notes
 
-- yt-dlp is pinned in the image (`YT_DLP_VERSION` in `scripts/docker_system_tools.sh`): rebuild to update it, because `yt-dlp -U` cannot write `/usr/local/bin` as UID 1000.
-- For Node.js packages use `npx <pkg>` or a project-local install; `npm -g` cannot write to `/usr/local` as UID 1000.
-- An unknown group name fails the build instead of being ignored.
+- `yt-dlp` is pinned (`YT_DLP_VERSION` build arg): bump the version and rebuild the image to update it, because `yt-dlp -U` cannot overwrite `/usr/local/bin/yt-dlp` as UID 1000.
+- For Node.js packages use `npx <pkg>` or install into a user/workspace directory; `npm -g` cannot write to `/usr/local` as UID 1000.
+- `BASE_IMAGE` must be a Debian-based nanobot image with `apt-get` and upstream's `entrypoint.sh`.
 
 ## Compatibility
 
-| nanobot commit | Status |
+| Base image | Status |
 |---|---|
-| `a7c06ad33` (12 Dec 2026) | Tested |
-| v0.5.0 release | Not tested |
+| Upstream Debian-based `nanobot` images | Compatible (no pinned commit needed) |
 
 ## Uninstall
 
-Rebuild your image from the pristine upstream commit without these patches, as described in [../../docs/install-patches.md](../../docs/install-patches.md). The extra does not touch config or data.
+Switch your compose file back to the original base `nanobot` image (or remove `docker-compose.override.yml`) and run `docker compose up -d`. Config, data and workspaces live outside the image and are untouched.

@@ -1,7 +1,7 @@
-From 497fd2c84bd58f36a5cd228523d5e3beafb07052 Mon Sep 17 00:00:00 2001
+From 9d160b4eb330fb4d9b6e22c22ff123c94b411688 Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 23:42:21 +0200
-Subject: [PATCH 4/5] feat(webui): make the read-aloud toggle state obvious
+Subject: [PATCH 4/6] feat(webui): make the read-aloud toggle state obvious
 
 Show a muted speaker icon and accent styling for on/off, describe the
 state in the label, and stop the playing reply when muting.
@@ -41,18 +41,18 @@ index 761518f9a..66cf1ea6a 100644
    useLayoutEffect(() => {
      stop();
 diff --git a/webui/src/components/thread/ThreadComposer.tsx b/webui/src/components/thread/ThreadComposer.tsx
-index 5829cae6b..4e5e9aece 100644
+index 500d0b39a..48336b3a8 100644
 --- a/webui/src/components/thread/ThreadComposer.tsx
 +++ b/webui/src/components/thread/ThreadComposer.tsx
-@@ -11,6 +11,7 @@ import {
+@@ -10,6 +10,7 @@ import {
+   Maximize2,
    Minimize2,
-   Quote,
    SpeakerIcon,
 +  SpeakerOffIcon,
    ToolRunIcon,
    Trash2,
    X,
-@@ -1928,22 +1929,24 @@ export function ThreadComposer({
+@@ -1945,22 +1946,24 @@ export const ThreadComposer = memo(function ThreadComposer({
    const usageControl = !isRecording
      ? renderContextUsage?.({ showLabel: usageInMeta, compactLabel: mobileWorkspaceControls }) : null;
    const readAloudControl = speech?.available && !isRecording ? (
@@ -82,10 +82,10 @@ index 5829cae6b..4e5e9aece 100644
      </HoverHint>
    ) : null;
 diff --git a/webui/src/i18n/locales/en/common.json b/webui/src/i18n/locales/en/common.json
-index f87a3f415..84c5f8898 100644
+index feb3737c9..ede7de679 100644
 --- a/webui/src/i18n/locales/en/common.json
 +++ b/webui/src/i18n/locales/en/common.json
-@@ -2017,6 +2017,8 @@
+@@ -2090,6 +2090,8 @@
        "attachImage": "Attach files",
        "readAloud": "Read replies aloud",
        "readAloudHint": "Read the agent's replies aloud in this browser. Overrides the reply mode in Voice replies settings.",
@@ -95,10 +95,10 @@ index f87a3f415..84c5f8898 100644
          "voice": "Voice input"
        },
 diff --git a/webui/src/i18n/locales/es/common.json b/webui/src/i18n/locales/es/common.json
-index d055c8acc..6dbc27580 100644
+index 657bbfb70..42ad0796c 100644
 --- a/webui/src/i18n/locales/es/common.json
 +++ b/webui/src/i18n/locales/es/common.json
-@@ -2017,6 +2017,8 @@
+@@ -2090,6 +2090,8 @@
        "attachImage": "Adjuntar archivos",
        "readAloud": "Leer respuestas en voz alta",
        "readAloudHint": "Lee en voz alta las respuestas del agente en este navegador. Anula el modo de respuesta de los ajustes de Respuestas de voz.",
@@ -108,10 +108,10 @@ index d055c8acc..6dbc27580 100644
          "voice": "Entrada de voz"
        },
 diff --git a/webui/src/i18n/locales/fr/common.json b/webui/src/i18n/locales/fr/common.json
-index 9e5aa77eb..ff14b15ca 100644
+index f09126610..aeaf3a5bf 100644
 --- a/webui/src/i18n/locales/fr/common.json
 +++ b/webui/src/i18n/locales/fr/common.json
-@@ -2017,6 +2017,8 @@
+@@ -2090,6 +2090,8 @@
        "attachImage": "Joindre des fichiers",
        "readAloud": "Lire les réponses à voix haute",
        "readAloudHint": "Lit les réponses de l'agent à voix haute dans ce navigateur. Remplace le mode de réponse des réglages Réponses vocales.",
@@ -121,10 +121,10 @@ index 9e5aa77eb..ff14b15ca 100644
          "voice": "Entrée vocale"
        },
 diff --git a/webui/src/i18n/locales/he/common.json b/webui/src/i18n/locales/he/common.json
-index 57635a05c..8d1e92fbb 100644
+index 0f8e3850b..03cd35aef 100644
 --- a/webui/src/i18n/locales/he/common.json
 +++ b/webui/src/i18n/locales/he/common.json
-@@ -2018,6 +2018,8 @@
+@@ -2091,6 +2091,8 @@
        "attachImage": "צירוף קבצים",
        "readAloud": "הקראת תשובות",
        "readAloudHint": "מקריא את תשובות הסוכן בדפדפן הזה. גובר על מצב התשובה בהגדרות תשובות קוליות.",
@@ -134,10 +134,10 @@ index 57635a05c..8d1e92fbb 100644
          "voice": "קלט קולי"
        },
 diff --git a/webui/src/i18n/locales/id/common.json b/webui/src/i18n/locales/id/common.json
-index 279ddbf55..d19e69c2c 100644
+index 8395ad1b7..24c6756c5 100644
 --- a/webui/src/i18n/locales/id/common.json
 +++ b/webui/src/i18n/locales/id/common.json
-@@ -2017,6 +2017,8 @@
+@@ -2090,6 +2090,8 @@
        "attachImage": "Lampirkan file",
        "readAloud": "Bacakan balasan",
        "readAloudHint": "Membacakan balasan agen di browser ini. Mengganti mode balasan dari pengaturan Balasan suara.",
@@ -147,10 +147,10 @@ index 279ddbf55..d19e69c2c 100644
          "voice": "Input suara"
        },
 diff --git a/webui/src/i18n/locales/ja/common.json b/webui/src/i18n/locales/ja/common.json
-index c3fac35f5..3d792fbca 100644
+index 5f98c35ca..96d7bf8af 100644
 --- a/webui/src/i18n/locales/ja/common.json
 +++ b/webui/src/i18n/locales/ja/common.json
-@@ -2017,6 +2017,8 @@
+@@ -2090,6 +2090,8 @@
        "attachImage": "ファイルを添付",
        "readAloud": "返信を読み上げる",
        "readAloudHint": "このブラウザーでエージェントの返信を読み上げます。「音声返信」設定の返信モードより優先されます。",
@@ -160,10 +160,10 @@ index c3fac35f5..3d792fbca 100644
          "voice": "音声入力"
        },
 diff --git a/webui/src/i18n/locales/ko/common.json b/webui/src/i18n/locales/ko/common.json
-index ae7d21aff..b29f5d81e 100644
+index af3a3f738..2931fd314 100644
 --- a/webui/src/i18n/locales/ko/common.json
 +++ b/webui/src/i18n/locales/ko/common.json
-@@ -2017,6 +2017,8 @@
+@@ -2090,6 +2090,8 @@
        "attachImage": "파일 첨부",
        "readAloud": "답변 소리 내어 읽기",
        "readAloudHint": "이 브라우저에서 에이전트의 답변을 소리 내어 읽습니다. '음성 답변' 설정의 답변 모드보다 우선합니다.",
@@ -173,10 +173,10 @@ index ae7d21aff..b29f5d81e 100644
          "voice": "음성 입력"
        },
 diff --git a/webui/src/i18n/locales/pt-BR/common.json b/webui/src/i18n/locales/pt-BR/common.json
-index 643b4ab48..59f72d35b 100644
+index a166ec57b..c37be502a 100644
 --- a/webui/src/i18n/locales/pt-BR/common.json
 +++ b/webui/src/i18n/locales/pt-BR/common.json
-@@ -2017,6 +2017,8 @@
+@@ -2090,6 +2090,8 @@
        "attachImage": "Anexar imagem",
        "readAloud": "Ler respostas em voz alta",
        "readAloudHint": "Lê as respostas do agente em voz alta neste navegador. Substitui o modo de resposta das configurações de Respostas de voz.",
@@ -186,10 +186,10 @@ index 643b4ab48..59f72d35b 100644
          "voice": "Entrada de voz"
        },
 diff --git a/webui/src/i18n/locales/ru/common.json b/webui/src/i18n/locales/ru/common.json
-index 8fe519cae..f043138ec 100644
+index e7340fbb6..631f4c176 100644
 --- a/webui/src/i18n/locales/ru/common.json
 +++ b/webui/src/i18n/locales/ru/common.json
-@@ -2019,6 +2019,8 @@
+@@ -2092,6 +2092,8 @@
        "attachImage": "Прикрепить файлы",
        "readAloud": "Озвучивать ответы",
        "readAloudHint": "Озвучивать ответы агента в этом браузере. Переопределяет режим ответа из настроек «Голосовые ответы».",
@@ -199,10 +199,10 @@ index 8fe519cae..f043138ec 100644
          "voice": "Голосовой ввод"
        },
 diff --git a/webui/src/i18n/locales/vi/common.json b/webui/src/i18n/locales/vi/common.json
-index 06c351dac..2f778f3a9 100644
+index 34a7d1e6e..9a150f1ef 100644
 --- a/webui/src/i18n/locales/vi/common.json
 +++ b/webui/src/i18n/locales/vi/common.json
-@@ -2017,6 +2017,8 @@
+@@ -2090,6 +2090,8 @@
        "attachImage": "Đính kèm tệp",
        "readAloud": "Đọc to câu trả lời",
        "readAloudHint": "Đọc to câu trả lời của tác nhân trong trình duyệt này. Ghi đè chế độ trả lời trong cài đặt Trả lời bằng giọng nói.",
@@ -212,10 +212,10 @@ index 06c351dac..2f778f3a9 100644
          "voice": "Nhập bằng giọng nói"
        },
 diff --git a/webui/src/i18n/locales/zh-CN/common.json b/webui/src/i18n/locales/zh-CN/common.json
-index 8125f522c..cd6b535d1 100644
+index bbe09f3c4..5b7b83576 100644
 --- a/webui/src/i18n/locales/zh-CN/common.json
 +++ b/webui/src/i18n/locales/zh-CN/common.json
-@@ -2017,6 +2017,8 @@
+@@ -2090,6 +2090,8 @@
        "attachImage": "添加文件",
        "readAloud": "朗读回复",
        "readAloudHint": "在此浏览器中朗读代理的回复。会覆盖「语音回复」设置中的回复模式。",
@@ -225,10 +225,10 @@ index 8125f522c..cd6b535d1 100644
          "voice": "语音输入"
        },
 diff --git a/webui/src/i18n/locales/zh-TW/common.json b/webui/src/i18n/locales/zh-TW/common.json
-index d02cfc73e..8dbc51f08 100644
+index d123eb307..b565eb384 100644
 --- a/webui/src/i18n/locales/zh-TW/common.json
 +++ b/webui/src/i18n/locales/zh-TW/common.json
-@@ -2017,6 +2017,8 @@
+@@ -2090,6 +2090,8 @@
        "attachImage": "附加檔案",
        "readAloud": "朗讀回覆",
        "readAloudHint": "在此瀏覽器中朗讀代理的回覆。會覆寫「語音回覆」設定中的回覆模式。",
@@ -320,3 +320,6 @@ index a61e16a5a..663cec375 100644
  
      view.rerender(<Harness speech={null} messages={messages} composer />);
      expect(screen.queryByRole("button", { name: "Read aloud" })).not.toBeInTheDocument();
+-- 
+2.55.0.windows.5
+

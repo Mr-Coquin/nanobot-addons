@@ -1,4 +1,4 @@
-From c14b17ed654d7447071e6e922136c62fec45cda6 Mon Sep 17 00:00:00 2001
+From a8e88e48e1c13dd05c9a25ba51af77e6e91f2eeb Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 18:35:32 +0200
 Subject: [PATCH] feat(providers): add SandBase gateway
@@ -13,21 +13,20 @@ catalog entries, docs and tests.
  .../websocket/tests/test_websocket_channel.py |   4 +
  nanobot/config/schema.py                      |   1 +
  nanobot/providers/registry.py                 |  10 ++
+ packages/client-events/provider-catalog.ts    |   1 +
  tests/providers/test_sandbase_provider.py     | 133 ++++++++++++++++++
  tests/webui/test_settings_api.py              |  16 ++-
- tui/src/views/config/provider-catalog.ts      |   1 +
- .../settings/shared/ModelControls.tsx         |   1 +
  webui/src/lib/provider-brand.ts               |   1 +
  webui/src/lib/provider-icons.ts               |   1 +
  webui/src/tests/provider-brand.test.ts        |   1 +
  webui/src/tests/provider-icon.test.tsx        |   2 +-
  webui/src/tests/settings-models.test.tsx      |  53 +++++++
  webui/src/tests/settings-providers.test.tsx   |   3 +-
- 15 files changed, 257 insertions(+), 4 deletions(-)
+ 14 files changed, 256 insertions(+), 4 deletions(-)
  create mode 100644 tests/providers/test_sandbase_provider.py
 
 diff --git a/docs/configuration.md b/docs/configuration.md
-index e1916ec7e..c12f07c25 100644
+index 9612d54fb..a4c21b6f7 100644
 --- a/docs/configuration.md
 +++ b/docs/configuration.md
 @@ -320,6 +320,7 @@ A Base URL is the service address nanobot sends model requests to. Change it onl
@@ -39,10 +38,10 @@ index e1916ec7e..c12f07c25 100644
  | `aimlapi_gateway` | LLM gateway for AI/ML API's OpenAI-compatible chat models | [aimlapi.com](https://aimlapi.com) |
  | `opencode` | LLM gateway (OpenCode Zen coding-agent models) | [opencode.ai/docs/zen](https://opencode.ai/docs/zen/) |
 diff --git a/docs/providers.md b/docs/providers.md
-index ad521a5c5..6924899e8 100644
+index e7736f3d1..676399aa7 100644
 --- a/docs/providers.md
 +++ b/docs/providers.md
-@@ -177,6 +177,39 @@ Chat Completions-compatible OpenRouter [server tools](https://openrouter.ai/docs
+@@ -187,6 +187,39 @@ Chat Completions-compatible OpenRouter [server tools](https://openrouter.ai/docs
  
  Use the model ID exactly as OrcaRouter lists it. `orcarouter/auto` routes to a suitable upstream automatically; explicit IDs such as `anthropic/claude-sonnet-4.6` or `openai/gpt-5` are also accepted. OrcaRouter API keys start with `sk-orca-`. The WebUI can load the account's model catalog after the API key is saved under **Settings → Models**.
  
@@ -83,10 +82,10 @@ index ad521a5c5..6924899e8 100644
  
  Eden AI exposes an OpenAI-compatible chat-completions endpoint at `https://api.edenai.run/v3`. Configure the built-in `edenai` provider and use the full `provider/model` identifier listed by Eden AI:
 diff --git a/nanobot/channels/websocket/tests/test_websocket_channel.py b/nanobot/channels/websocket/tests/test_websocket_channel.py
-index f15ee5d50..714db80ae 100644
+index a033ca219..7179699b4 100644
 --- a/nanobot/channels/websocket/tests/test_websocket_channel.py
 +++ b/nanobot/channels/websocket/tests/test_websocket_channel.py
-@@ -3870,6 +3870,10 @@ async def test_settings_api_returns_safe_subset_and_updates_whitelist(
+@@ -3887,6 +3887,10 @@ async def test_settings_api_returns_safe_subset_and_updates_whitelist(
          assert providers["orcarouter"]["configured"] is False
          assert providers["orcarouter"]["api_key_required"] is True
          assert providers["orcarouter"]["default_api_base"] == "https://api.orcarouter.ai/v1"
@@ -98,7 +97,7 @@ index f15ee5d50..714db80ae 100644
          assert providers["skywork"]["default_api_base"] == "https://api.apifree.ai/agent/v1"
          assert providers["ant_ling"]["label"] == "Ant Ling"
 diff --git a/nanobot/config/schema.py b/nanobot/config/schema.py
-index 4a502803e..6c4380cf8 100644
+index 2619e1e8f..cfdcc4117 100644
 --- a/nanobot/config/schema.py
 +++ b/nanobot/config/schema.py
 @@ -352,6 +352,7 @@ class ProvidersConfig(Base):
@@ -110,10 +109,10 @@ index 4a502803e..6c4380cf8 100644
      assemblyai: ProviderConfig = Field(default_factory=ProviderConfig)
      huggingface: ProviderConfig = Field(default_factory=ProviderConfig)
 diff --git a/nanobot/providers/registry.py b/nanobot/providers/registry.py
-index 24ec82794..b3ac89cb7 100644
+index f8660c6b0..1502a7a9b 100644
 --- a/nanobot/providers/registry.py
 +++ b/nanobot/providers/registry.py
-@@ -301,6 +301,16 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
+@@ -329,6 +329,16 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
          detect_by_base_keyword="orcarouter",
          default_api_base="https://api.orcarouter.ai/v1",
      ),
@@ -130,6 +129,18 @@ index 24ec82794..b3ac89cb7 100644
      _openai_gateway(
          name="shengsuanyun",
          keywords=("shengsuanyun",),
+diff --git a/packages/client-events/provider-catalog.ts b/packages/client-events/provider-catalog.ts
+index 247b0ffac..92d47ef37 100644
+--- a/packages/client-events/provider-catalog.ts
++++ b/packages/client-events/provider-catalog.ts
+@@ -82,6 +82,7 @@ export const DEFERRED_MODEL_LIST_PROVIDERS: ReadonlySet<string> = new Set([
+   "novita",
+   "openrouter",
+   "orcarouter",
++  "sandbase",
+   "siliconflow",
+   "volcengine",
+   "volcengine_coding_plan",
 diff --git a/tests/providers/test_sandbase_provider.py b/tests/providers/test_sandbase_provider.py
 new file mode 100644
 index 000000000..5eb673de3
@@ -270,18 +281,18 @@ index 000000000..5eb673de3
 +        assert result.content == "OK"
 +    assert str(requests[0].url) == "https://api.sandbase.ai/v1/chat/completions"
 diff --git a/tests/webui/test_settings_api.py b/tests/webui/test_settings_api.py
-index 4ec332e09..de40221b0 100644
+index f86f2b666..c49ad8dc2 100644
 --- a/tests/webui/test_settings_api.py
 +++ b/tests/webui/test_settings_api.py
-@@ -112,6 +112,7 @@ def test_settings_payload_docs_capabilities_catalog_kinds_and_errors(
-     assert model_catalog_kind(find_by_name("anthropic")) == "unsupported"
+@@ -113,6 +113,7 @@ def test_settings_payload_docs_capabilities_catalog_kinds_and_errors(
+     assert model_catalog_kind(find_by_name("anthropic")) == "official"
      assert model_catalog_kind(find_by_name("openrouter")) == "catalog"
      assert model_catalog_kind(find_by_name("orcarouter")) == "catalog"
 +    assert model_catalog_kind(find_by_name("sandbase")) == "catalog"
      assert model_catalog_kind(find_by_name("openai_codex")) == "hybrid"
      assert model_catalog_kind(find_by_name("xai_grok")) == "hybrid"
      assert model_catalog_kind(find_by_name("github_copilot")) == "hybrid"
-@@ -199,11 +200,12 @@ def test_settings_payload_exposes_builtin_oauth_and_azure_providers(
+@@ -200,11 +201,12 @@ def test_settings_payload_exposes_builtin_oauth_and_azure_providers(
      tmp_path: Path,
      monkeypatch: pytest.MonkeyPatch,
  ) -> None:
@@ -295,7 +306,7 @@ index 4ec332e09..de40221b0 100644
          _use_config(tmp_path, mp, "builtin_catalogs", config)
  
          payload = settings_payload()
-@@ -222,6 +224,13 @@ def test_settings_payload_exposes_builtin_oauth_and_azure_providers(
+@@ -223,6 +225,13 @@ def test_settings_payload_exposes_builtin_oauth_and_azure_providers(
          assert orcarouter["model_catalog"] == "catalog"
          assert orcarouter["model_selectable"] is True
  
@@ -309,7 +320,7 @@ index 4ec332e09..de40221b0 100644
      # OAuth provider status
      with monkeypatch.context() as mp:
          _use_config(tmp_path, mp, "oauth_status")
-@@ -2246,9 +2255,12 @@ def test_provider_models_payload_http_endpoints_and_filtering(
+@@ -2344,9 +2353,12 @@ def test_provider_models_payload_http_endpoints_and_filtering(
          assert payload["catalog_kind"] == "catalog"
          assert payload["models"] == []
  
@@ -323,35 +334,11 @@ index 4ec332e09..de40221b0 100644
          ("shengsuanyun", "https://router.shengsuanyun.com/api/v1", ["deepseek/deepseek-v4-flash"]),
      ):
          with monkeypatch.context() as mp:
-diff --git a/tui/src/views/config/provider-catalog.ts b/tui/src/views/config/provider-catalog.ts
-index e45f759d7..2a607310f 100644
---- a/tui/src/views/config/provider-catalog.ts
-+++ b/tui/src/views/config/provider-catalog.ts
-@@ -55,6 +55,7 @@ export const DEFERRED_MODEL_LIST_PROVIDERS = new Set([
-   "novita",
-   "openrouter",
-   "orcarouter",
-+  "sandbase",
-   "siliconflow",
-   "volcengine",
-   "volcengine_coding_plan",
-diff --git a/webui/src/components/settings/shared/ModelControls.tsx b/webui/src/components/settings/shared/ModelControls.tsx
-index 6c72fcd9e..97e76b18e 100644
---- a/webui/src/components/settings/shared/ModelControls.tsx
-+++ b/webui/src/components/settings/shared/ModelControls.tsx
-@@ -29,6 +29,7 @@ const DEFERRED_MODEL_LIST_PROVIDERS = new Set([
-   "novita",
-   "openrouter",
-   "orcarouter",
-+  "sandbase",
-   "siliconflow",
-   "volcengine",
-   "volcengine_coding_plan",
 diff --git a/webui/src/lib/provider-brand.ts b/webui/src/lib/provider-brand.ts
-index b6253ad51..242099cc1 100644
+index 1be955abc..2571c42b0 100644
 --- a/webui/src/lib/provider-brand.ts
 +++ b/webui/src/lib/provider-brand.ts
-@@ -218,6 +218,7 @@ const PROVIDER_BRANDS: Record<string, ProviderBrand> = {
+@@ -221,6 +221,7 @@ const PROVIDER_BRANDS: Record<string, ProviderBrand> = {
    orcarouter: brand("orcarouter.ai", "#111827", "OR"),
    ovms: brand("openvino.ai", "#0071C5", "OV"),
    qianfan: brand("cloud.baidu.com", "#2932E1", "QF"),
@@ -384,23 +371,23 @@ index 11f894578..7eb19e68e 100644
        const brand = providerBrand(provider);
        expect(brand?.logoUrls, provider).toContain(`https://${domain}/favicon.ico`);
 diff --git a/webui/src/tests/provider-icon.test.tsx b/webui/src/tests/provider-icon.test.tsx
-index 02dfdea51..f029d3502 100644
+index d8547ec4b..6a3c9b018 100644
 --- a/webui/src/tests/provider-icon.test.tsx
 +++ b/webui/src/tests/provider-icon.test.tsx
 @@ -17,7 +17,7 @@ describe("settings provider icons", () => {
    it("shows inset brand logos on a single white tile after loading", () => {
      const providers = [
-       "openai_codex", "anthropic", "deepseek", "gemini", "xai_grok", "longcat", "openrouter", "github_copilot",
--      "aimlapi_gateway", "edenai", "opencode", "opencode_zen", "opencode_go", "kimi_coding",
-+      "aimlapi_gateway", "edenai", "opencode", "opencode_zen", "opencode_go", "kimi_coding", "sandbase",
+       "openai_codex", "anthropic", "deepseek", "gemini", "longcat", "openrouter", "github_copilot",
+-      "edenai", "kimi_coding",
++      "edenai", "kimi_coding", "sandbase",
      ];
      for (const provider of providers) {
        __clearLogoFallbackCacheForTests();
 diff --git a/webui/src/tests/settings-models.test.tsx b/webui/src/tests/settings-models.test.tsx
-index 907dc5619..307b0c0cc 100644
+index 4347df32a..5afdfd561 100644
 --- a/webui/src/tests/settings-models.test.tsx
 +++ b/webui/src/tests/settings-models.test.tsx
-@@ -1626,6 +1626,59 @@ describe("Settings models", () => {
+@@ -1605,6 +1605,59 @@ describe("Settings models", () => {
      );
    });
  
@@ -461,23 +448,26 @@ index 907dc5619..307b0c0cc 100644
      // Curated builtin catalog.
      {
 diff --git a/webui/src/tests/settings-providers.test.tsx b/webui/src/tests/settings-providers.test.tsx
-index 6ae4f9772..2e93439c3 100644
+index 7caaa2486..66bc68f03 100644
 --- a/webui/src/tests/settings-providers.test.tsx
 +++ b/webui/src/tests/settings-providers.test.tsx
-@@ -1121,6 +1121,7 @@ describe("Settings providers", () => {
+@@ -1446,6 +1446,7 @@ describe("Settings providers", () => {
      orderPayload.providers = [
-       { name: "orcarouter", label: "OrcaRouter", configured: false, auth_type: "api_key", model_catalog: "catalog" },
-       { name: "edenai", label: "Eden AI", configured: false, auth_type: "api_key", model_catalog: "catalog" },
-+      { name: "sandbase", label: "SandBase", configured: false, auth_type: "api_key", model_catalog: "catalog" },
-       { name: "openrouter", label: "OpenRouter", configured: false, auth_type: "api_key", model_catalog: "catalog" },
+       { name: "orcarouter", is_inference_platform: true, label: "OrcaRouter", configured: false, auth_type: "api_key", model_catalog: "catalog" },
+       { name: "edenai", is_inference_platform: true, label: "Eden AI", configured: false, auth_type: "api_key", model_catalog: "catalog" },
++      { name: "sandbase", is_inference_platform: true, label: "SandBase", configured: false, auth_type: "api_key", model_catalog: "catalog" },
+       { name: "openrouter", is_inference_platform: true, label: "OpenRouter", configured: false, auth_type: "api_key", model_catalog: "catalog" },
        { name: "anthropic", label: "Anthropic", configured: false, auth_type: "api_key", model_catalog: "unsupported" },
-       { name: "openai", label: "OpenAI", configured: false, auth_type: "api_key", api_key_required: true, default_api_base: "https://api.openai.com/v1", model_catalog: "official" },
-@@ -1145,7 +1146,7 @@ describe("Settings providers", () => {
-     const apiKeyGroup = screen.getByRole("group", { name: "API Key" });
-     const apiKeyLabels = within(apiKeyGroup).getAllByRole("option").map((el) => el.getAttribute("aria-label"));
-     expect(apiKeyLabels.slice(0, 5)).toEqual(["OpenAI", "Anthropic", "Gemini", "DeepSeek", "OpenRouter"]);
--    expect(apiKeyLabels.slice(5)).toEqual(["OrcaRouter", "Eden AI"]);
-+    expect(apiKeyLabels.slice(5)).toEqual(["OrcaRouter", "Eden AI", "SandBase"]);
+       { name: "openai", connection_test_supported: true, label: "OpenAI", configured: false, auth_type: "api_key", api_key_required: true, default_api_base: "https://api.openai.com/v1", model_catalog: "official" },
+@@ -1472,7 +1473,7 @@ describe("Settings providers", () => {
+     expect(apiKeyLabels).toEqual(["OpenAI", "Anthropic", "Gemini", "DeepSeek"]);
+     const platforms = screen.getByRole("group", { name: "Inference platforms (API key)" });
+     expect(within(platforms).getAllByRole("option").map((el) => el.getAttribute("aria-label")))
+-      .toEqual(["OpenRouter", "OrcaRouter", "Eden AI"]);
++      .toEqual(["OpenRouter", "OrcaRouter", "Eden AI", "SandBase"]);
  
      const localGroup = screen.getByRole("group", { name: "Local" });
      const localLabels = within(localGroup).getAllByRole("option").map((el) => el.getAttribute("aria-label"));
+-- 
+2.55.0.windows.5
+

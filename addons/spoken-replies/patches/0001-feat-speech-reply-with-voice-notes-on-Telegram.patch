@@ -1,7 +1,7 @@
-From 2ad8812ec7e3e89e8f11b0beecd3d0c0ee64dbf4 Mon Sep 17 00:00:00 2001
+From d5ffed03f98be55b237d54780623e1a62d96cc5c Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 20:23:43 +0200
-Subject: [PATCH 1/5] feat(speech): reply with voice notes on Telegram
+Subject: [PATCH 1/6] feat(speech): reply with voice notes on Telegram
 
 Add a top-level speech capability that mirrors transcription: when a
 user sends a voice message (mode voice-in) or always, the Telegram
@@ -26,7 +26,7 @@ text.
  nanobot/audio/speech_registry.py              |  88 +++
  nanobot/bus/events.py                         |   3 +
  nanobot/channels/base.py                      |  10 +
- nanobot/channels/telegram/runtime.py          |  52 +-
+ nanobot/channels/telegram/runtime.py          |  57 +-
  .../telegram/tests/test_telegram_channel.py   | 149 ++++-
  nanobot/config/schema.py                      |  20 +
  nanobot/providers/speech.py                   | 465 ++++++++++++++
@@ -58,7 +58,7 @@ text.
  webui/src/lib/api.ts                          |  64 ++
  webui/src/lib/types.ts                        |  60 ++
  .../src/tests/settings-capabilities.test.tsx  | 132 +++-
- 39 files changed, 3649 insertions(+), 19 deletions(-)
+ 39 files changed, 3654 insertions(+), 19 deletions(-)
  create mode 100644 nanobot/audio/speech.py
  create mode 100644 nanobot/audio/speech_registry.py
  create mode 100644 nanobot/providers/speech.py
@@ -78,7 +78,7 @@ index 3493abfb0..eedcb8d4c 100644
  | `is_running` | Returns `self._running`. |
  | `login(force=False)` | Perform interactive login (e.g. QR code scan). Returns `True` if already authenticated or login succeeds. Override in subclasses that support interactive login. |
 diff --git a/docs/configuration.md b/docs/configuration.md
-index e1916ec7e..a69944c6c 100644
+index 9612d54fb..b2df3be65 100644
 --- a/docs/configuration.md
 +++ b/docs/configuration.md
 @@ -40,6 +40,7 @@ This page is the complete configuration reference. For task-oriented setup, use
@@ -103,9 +103,9 @@ index e1916ec7e..a69944c6c 100644
  > - **Voice transcription**: Choose Groq, OpenAI, OpenRouter, Xiaomi MiMo, StepFun, AssemblyAI, or SiliconFlow in **Settings → Capabilities → Transcription**. Voice messages and WebUI microphone input share these settings; Groq is the runtime default. Configure the matching provider credential in **Settings → Models**.
 +> - **Voice replies**: Choose OpenAI, Groq, SiliconFlow, MiniMax, or a custom OpenAI-compatible TTS server in **Settings → Capabilities → Voice replies**. Telegram voice notes are spoken back in `voice-in` mode; pick a voice from the catalog and preview it before saving. See [Speech Settings](#speech-settings).
  > - **MiniMax Coding Plan**: Exclusive discount links for the nanobot community: [Overseas](https://platform.minimax.io/subscribe/coding-plan?code=9txpdXw04g&source=link) · [Mainland China](https://platform.minimaxi.com/subscribe/token-plan?code=GILTJpMTqZ&source=link)
- > - **MiniMax (Mainland China)**: If your API key is from MiniMax's mainland China platform (minimaxi.com), open the minimax connection in **Settings → Models** and set its base URL to `https://api.minimaxi.com/v1`.
- > - **MiniMax thinking mode**: `providers.minimaxAnthropic` is the config block for `reasoningEffort` / thinking mode. MiniMax exposes that capability through its Anthropic-compatible endpoint, so nanobot keeps it as a separate provider instead of guessing MiniMax-specific thinking parameters on the generic OpenAI-compatible `minimax` endpoint. It uses the same `MINIMAX_API_KEY`. Default Anthropic-compatible base URL: `https://api.minimax.io/anthropic`; for mainland China use `https://api.minimaxi.com/anthropic`.
-@@ -1682,6 +1685,122 @@ Selecting a transcription provider does not configure credentials by itself. For
+ > - **MiniMax**: In **Settings → Models → Add provider**, choose **MiniMax** and select the region that issued your key. **Mainland China** uses `https://api.minimax.cn` and **Global** uses `https://api.minimax.io`. The form fills in the URL for the selected protocol. You can also enter a custom URL.
+ > - **MiniMax protocols** use separate connections. Choose Anthropic Messages (`/anthropic`, `providers.minimaxAnthropic`) or OpenAI (`/v1`, `providers.minimax`). OpenAI supports Chat Completions and [Responses](https://platform.minimax.cn/docs/api-reference/responses-create). For `MiniMax-Internal-Model` on the mainland OpenAI endpoint, Auto selects Responses. Changing protocols while adding a connection keeps the selected region. Saved keys stay with their own connections.
+@@ -1680,6 +1683,122 @@ Selecting a transcription provider does not configure credentials by itself. For
  
  If you are adding a new transcription provider, see [`development.md`](./development.md#adding-a-transcription-provider).
  
@@ -683,10 +683,10 @@ index 892d27cef..64eab68cb 100644
  
  @dataclass
 diff --git a/nanobot/channels/base.py b/nanobot/channels/base.py
-index 1721b03b2..c7d9236cc 100644
+index dddab9db0..a126f3128 100644
 --- a/nanobot/channels/base.py
 +++ b/nanobot/channels/base.py
-@@ -76,6 +76,16 @@ class BaseChannel(ABC):
+@@ -79,6 +79,16 @@ class BaseChannel(ABC):
              self.logger.exception("Audio transcription failed")
              return ""
  
@@ -704,26 +704,33 @@ index 1721b03b2..c7d9236cc 100644
          """Present a command receipt. Buffered adapters return 'queued' and confirm after writing."""
          await self.send(as_text_message(msg))
 diff --git a/nanobot/channels/telegram/runtime.py b/nanobot/channels/telegram/runtime.py
-index 68d72532f..45719eb65 100644
+index a145fa18b..99ee483da 100644
 --- a/nanobot/channels/telegram/runtime.py
 +++ b/nanobot/channels/telegram/runtime.py
-@@ -30,12 +30,13 @@ from telegram.ext import Application, CallbackQueryHandler, ContextTypes, Messag
+@@ -31,14 +31,20 @@ from telegram.ext import Application, CallbackQueryHandler, ContextTypes, Messag
  from telegram.request import BaseRequest, HTTPXRequest
  
  from nanobot.bus.delivery import ChannelNotReadyError, DeliveryRejectedError
 -from nanobot.bus.events import OutboundMessage
--from nanobot.bus.outbound_events import ProgressEvent
+-from nanobot.bus.outbound_events import ProgressEvent, TurnEndEvent
 +from nanobot.bus.events import INBOUND_META_VOICE_INPUT, OutboundMessage
-+from nanobot.bus.outbound_events import ProgressEvent, SideChannelReplyEvent, TurnFailureNotice
++from nanobot.bus.outbound_events import (
++    ProgressEvent,
++    SideChannelReplyEvent,
++    TurnEndEvent,
++    TurnFailureNotice,
++)
  from nanobot.bus.queue import MessageBus
+ from nanobot.bus.runtime_events import TurnCompleted
  from nanobot.channels.base import BaseChannel
+ from nanobot.channels.telegram.topic_titles import generate_topic_title
  from nanobot.command.application import build_help_text
  from nanobot.command_copy import catalog, command_text
 +from nanobot.config.loader import load_config
  from nanobot.config.network import NetworkConfig
  from nanobot.config.paths import get_media_dir
  from nanobot.config_base import Base
-@@ -1225,7 +1226,17 @@ class TelegramChannel(BaseChannel):
+@@ -1339,7 +1345,17 @@ class TelegramChannel(BaseChannel):
                      **thread_kwargs,
                  )
  
@@ -742,7 +749,7 @@ index 68d72532f..45719eb65 100644
              render_as_blockquote = bool(progress_event and progress_event.tool_hint)
              buttons = cast(list[list[str]], getattr(msg, "buttons", None) or [])
              reply_markup = self._build_keyboard(buttons) if buttons else None
-@@ -1258,6 +1269,38 @@ class TelegramChannel(BaseChannel):
+@@ -1373,6 +1389,38 @@ class TelegramChannel(BaseChannel):
                      reply_markup=reply_markup if is_last else None,
                  )
  
@@ -781,7 +788,7 @@ index 68d72532f..45719eb65 100644
      async def _call_with_retry(
          self,
          fn: Callable[..., Awaitable[_T]],
-@@ -1427,6 +1470,7 @@ class TelegramChannel(BaseChannel):
+@@ -1554,6 +1602,7 @@ class TelegramChannel(BaseChannel):
                          buf.text = "\n".join(legacy_chunks[legacy_index + 1:])
                      break
                  self._stream_bufs.pop(chat_id, None)
@@ -789,7 +796,7 @@ index 68d72532f..45719eb65 100644
                  return
  
              # Group chats and streams that rejected drafts keep the established
-@@ -1478,6 +1522,7 @@ class TelegramChannel(BaseChannel):
+@@ -1605,6 +1654,7 @@ class TelegramChannel(BaseChannel):
                          thread_kwargs=thread_kwargs,
                      )
              self._stream_bufs.pop(chat_id, None)
@@ -797,28 +804,28 @@ index 68d72532f..45719eb65 100644
              return
  
          buf = self._stream_bufs.get(chat_id)
-@@ -1730,6 +1775,7 @@ class TelegramChannel(BaseChannel):
+@@ -1859,6 +1909,7 @@ class TelegramChannel(BaseChannel):
              "message_thread_id": getattr(message, "message_thread_id", None),
              "is_forum": bool(getattr(message.chat, "is_forum", False)),
-             "reply_to_message_id": getattr(reply_to, "message_id", None) if reply_to else None,
+             "reply_to_message_id": getattr(reply_to, "message_id", None),
 +            **({INBOUND_META_VOICE_INPUT: True} if getattr(message, "voice", None) else {}),
          }
  
      async def _extract_reply_context(self, message: Message) -> str | None:
 diff --git a/nanobot/channels/telegram/tests/test_telegram_channel.py b/nanobot/channels/telegram/tests/test_telegram_channel.py
-index 06861287f..a0d84ad21 100644
+index 11f2a05f6..4c0fdb1a4 100644
 --- a/nanobot/channels/telegram/tests/test_telegram_channel.py
 +++ b/nanobot/channels/telegram/tests/test_telegram_channel.py
-@@ -35,7 +35,7 @@ from nanobot.channels.telegram.runtime import (
+@@ -37,7 +37,7 @@ from nanobot.channels.telegram.runtime import (
  from nanobot.command_copy import command_text
  from nanobot.config.live_settings import SettingsStore
  from nanobot.config.network import NetworkConfig
 -from nanobot.config.schema import AgentDefaults
 +from nanobot.config.schema import AgentDefaults, Config
  from nanobot.events import ContextCompactionEvent
+ from nanobot.providers.base import LLMResponse
  
- 
-@@ -2538,3 +2538,150 @@ async def test_compaction_notice_delivery_and_tracking() -> None:
+@@ -2742,3 +2742,150 @@ async def test_compaction_notice_delivery_and_tracking() -> None:
          chat_id=999, message_id=101, text="Context compacted.",
      )
      assert channel._compaction_notices == {("999", "c2"): 202}
@@ -970,7 +977,7 @@ index 06861287f..a0d84ad21 100644
 +    assert TelegramChannel._build_message_metadata(voice_msg, user)["_voice_input"] is True
 +    assert "_voice_input" not in TelegramChannel._build_message_metadata(text_msg, user)
 diff --git a/nanobot/config/schema.py b/nanobot/config/schema.py
-index 4a502803e..9b10c326e 100644
+index 2619e1e8f..d38c9e040 100644
 --- a/nanobot/config/schema.py
 +++ b/nanobot/config/schema.py
 @@ -68,6 +68,25 @@ class TranscriptionConfig(Base):
@@ -999,7 +1006,7 @@ index 4a502803e..9b10c326e 100644
  class DreamConfig(Base):
      """Dream memory consolidation configuration."""
  
-@@ -522,6 +541,7 @@ class Config(BaseSettings):
+@@ -540,6 +559,7 @@ class Config(BaseSettings):
      agents: AgentsConfig = Field(default_factory=AgentsConfig)
      channels: ChannelsConfig = Field(default_factory=ChannelsConfig)
      transcription: TranscriptionConfig = Field(default_factory=TranscriptionConfig)
@@ -1479,7 +1486,7 @@ index 000000000..245e68beb
 +            voice["name"] = f"{voice['name']} ({model.rsplit('/', 1)[-1]})"
 +    return voices
 diff --git a/nanobot/webui/settings_api.py b/nanobot/webui/settings_api.py
-index bd036bad4..51d9805b0 100644
+index d7e48369e..cc56a39cd 100644
 --- a/nanobot/webui/settings_api.py
 +++ b/nanobot/webui/settings_api.py
 @@ -429,6 +429,16 @@ def update_transcription_settings(
@@ -1500,7 +1507,7 @@ index bd036bad4..51d9805b0 100644
      values: dict[str, Any], *, local_browser: bool = False, config_path: Path | None = None,
  ) -> dict[str, Any]:
 diff --git a/nanobot/webui/settings_capabilities.py b/nanobot/webui/settings_capabilities.py
-index ede9bfb28..60bd6e49b 100644
+index 238a97e1c..11cf2c993 100644
 --- a/nanobot/webui/settings_capabilities.py
 +++ b/nanobot/webui/settings_capabilities.py
 @@ -7,6 +7,15 @@ from dataclasses import dataclass
@@ -1527,7 +1534,7 @@ index ede9bfb28..60bd6e49b 100644
  from nanobot.webui.request_settings import (
      parse_request_object,
      redact_request_secrets,
-@@ -55,6 +65,7 @@ class CapabilitySettingsOperations:
+@@ -57,6 +67,7 @@ class CapabilitySettingsOperations:
      update_web_search: SettingsOperation
      update_image: SettingsOperation
      update_transcription: SettingsOperation
@@ -1535,7 +1542,7 @@ index ede9bfb28..60bd6e49b 100644
      update_network: SettingsOperation
  
  
-@@ -64,6 +75,7 @@ class CapabilitySettingsPayload(TypedDict):
+@@ -66,6 +77,7 @@ class CapabilitySettingsPayload(TypedDict):
      observability: dict[str, Any]
      image_generation: dict[str, Any]
      transcription: dict[str, Any]
@@ -1543,7 +1550,7 @@ index ede9bfb28..60bd6e49b 100644
  
  
  _WEB_SEARCH_PROVIDER_OPTIONS = SEARCH_PROVIDER_OPTIONS
-@@ -140,6 +152,32 @@ def _transcription_provider_rows(config: Config) -> list[dict[str, Any]]:
+@@ -142,6 +154,32 @@ def _transcription_provider_rows(config: Config) -> list[dict[str, Any]]:
      return rows
  
  
@@ -1576,7 +1583,7 @@ index ede9bfb28..60bd6e49b 100644
  def capability_settings_payload(
      config: Config,
      *,
-@@ -148,6 +186,8 @@ def capability_settings_payload(
+@@ -150,6 +188,8 @@ def capability_settings_payload(
      search_config = config.tools.web.search
      image_config = config.tools.image_generation
      transcription = resolve_transcription_config(config)
@@ -1585,7 +1592,7 @@ index ede9bfb28..60bd6e49b 100644
      search_provider = (
          search_config.provider
          if search_config.provider in _WEB_SEARCH_PROVIDER_BY_NAME
-@@ -218,6 +258,22 @@ def capability_settings_payload(
+@@ -220,6 +260,22 @@ def capability_settings_payload(
              "max_upload_mb": transcription.max_upload_mb,
              "providers": _transcription_provider_rows(config),
          },
@@ -1608,7 +1615,7 @@ index ede9bfb28..60bd6e49b 100644
      }
  
  
-@@ -456,6 +512,122 @@ def update_transcription_settings(config: Config, query: QueryParams) -> bool:
+@@ -459,6 +515,122 @@ def update_transcription_settings(config: Config, query: QueryParams) -> bool:
      return transcription != before
  
  
@@ -1731,7 +1738,7 @@ index ede9bfb28..60bd6e49b 100644
  def network_safety_payload(config: Config) -> dict[str, Any]:
      """Return the network-related fields embedded in the advanced DTO."""
      return {
-@@ -479,9 +651,19 @@ class CapabilitySettingsHandler:
+@@ -482,9 +654,19 @@ class CapabilitySettingsHandler:
          request: SettingsRequest,
          operations: CapabilitySettingsOperations,
      ) -> SettingsRouteResult:
@@ -1752,7 +1759,7 @@ index ede9bfb28..60bd6e49b 100644
              "image-update": operations.update_image,
          }.get(action)
 diff --git a/nanobot/webui/settings_routes.py b/nanobot/webui/settings_routes.py
-index f7f7b611f..0de6a5c1c 100644
+index b8687f2ed..50e19efef 100644
 --- a/nanobot/webui/settings_routes.py
 +++ b/nanobot/webui/settings_routes.py
 @@ -64,6 +64,7 @@ from nanobot.webui.settings_api import (
@@ -1773,7 +1780,7 @@ index f7f7b611f..0de6a5c1c 100644
      "/api/settings/network-safety/update": _SettingsRoute("capabilities", "network-update", "settings.network_safety.update"),
      "/api/settings/sandbox/check": _SettingsRoute("system", "sandbox-check", "settings.sandbox.check"),
      "/api/settings/runtime-config/update": _SettingsRoute("system", "runtime-config-update", "settings.runtime_config.update"),
-@@ -252,6 +256,8 @@ class WebUISettingsRouter:
+@@ -261,6 +265,8 @@ class WebUISettingsRouter:
              return self._unauthorized()
          if path == "/api/settings/mcp-oauth/status":
              return await self._handle_mcp_oauth_status(request)
@@ -1782,7 +1789,7 @@ index f7f7b611f..0de6a5c1c 100644
          accept_encoding = combined_list_header(request.headers, "Accept-Encoding")
          if path == "/api/settings":
              token = _CURRENT_ACCEPT_ENCODING.set(accept_encoding)
-@@ -424,6 +430,25 @@ class WebUISettingsRouter:
+@@ -432,6 +438,25 @@ class WebUISettingsRouter:
          result = await probe_model_reply(config, dict(request.payload or {}))
          return SettingsRouteResult.success(result)
  
@@ -1805,10 +1812,10 @@ index f7f7b611f..0de6a5c1c 100644
 +            data, content_type=content_type, extra_headers=[("Cache-Control", "no-store")],
 +        )
 +
-     def _handle_settings_usage(self, request: WsRequest) -> Response:
+     def _handle_settings_usage(self, request: WsRequest, accept_encoding: str) -> Response:
          details = contracts.query_first(self._parse_query(request.path), "details")
          if details not in (None, "true", "false"):
-@@ -469,6 +494,7 @@ class WebUISettingsRouter:
+@@ -477,6 +502,7 @@ class WebUISettingsRouter:
              update_web_search=update_web_search_settings,
              update_image=update_image_generation_settings,
              update_transcription=update_transcription_settings,
@@ -2369,7 +2376,7 @@ index 000000000..10bf8268d
 +        assert await sf.list_voices() == []
 +    get.assert_not_awaited()
 diff --git a/tests/webui/test_settings_api.py b/tests/webui/test_settings_api.py
-index 4ec332e09..b17e88cc8 100644
+index f86f2b666..06173647e 100644
 --- a/tests/webui/test_settings_api.py
 +++ b/tests/webui/test_settings_api.py
 @@ -6,7 +6,7 @@ import time
@@ -2381,7 +2388,7 @@ index 4ec332e09..b17e88cc8 100644
  
  import httpx
  import pytest
-@@ -39,6 +39,7 @@ from nanobot.webui.settings_api import (
+@@ -40,6 +40,7 @@ from nanobot.webui.settings_api import (
      update_model_configuration,
      update_network_safety_settings,
      update_provider_settings,
@@ -2389,7 +2396,7 @@ index 4ec332e09..b17e88cc8 100644
      update_transcription_settings,
      update_web_search_settings,
  )
-@@ -1645,6 +1646,93 @@ def test_update_transcription_settings_providers_and_validation(
+@@ -1741,6 +1742,93 @@ def test_update_transcription_settings_providers_and_validation(
              update_transcription_settings({"language": ["en-US"]})
  
  
@@ -2484,7 +2491,7 @@ index 4ec332e09..b17e88cc8 100644
      tmp_path: Path,
      monkeypatch: pytest.MonkeyPatch,
 diff --git a/tests/webui/test_settings_capabilities.py b/tests/webui/test_settings_capabilities.py
-index 3e8eb019e..ca85cc875 100644
+index dc495e1b4..727cb7746 100644
 --- a/tests/webui/test_settings_capabilities.py
 +++ b/tests/webui/test_settings_capabilities.py
 @@ -9,6 +9,7 @@ from nanobot.webui.settings_capabilities import (
@@ -2495,10 +2502,10 @@ index 3e8eb019e..ca85cc875 100644
      update_transcription_settings,
      update_web_search_settings,
  )
-@@ -99,3 +100,53 @@ def test_capability_domain_updates_representative_settings() -> None:
-     assert payload["web_search"]["max_results"] == 7
-     assert payload["image_generation"]["enabled"] is True
-     assert payload["transcription"]["provider"] == "openrouter"
+@@ -202,3 +203,53 @@ def test_native_json_mutation_params_fast_path_and_strict_type_rejection() -> No
+             config,
+             MutationParams({"provider": "duckduckgo", "max_results": True}),
+         )
 +
 +
 +def test_speech_settings_payload_update_and_validation() -> None:
@@ -2550,7 +2557,7 @@ index 3e8eb019e..ca85cc875 100644
 +    with pytest.raises(WebUISettingsError, match="speech format"):
 +        update_speech_settings(config, {"format": ["ogg"]})
 diff --git a/webui/src/components/settings/SettingsPage.tsx b/webui/src/components/settings/SettingsPage.tsx
-index 075140352..ff9b6a8cc 100644
+index d1b8d8519..fa5a34fb7 100644
 --- a/webui/src/components/settings/SettingsPage.tsx
 +++ b/webui/src/components/settings/SettingsPage.tsx
 @@ -17,6 +17,7 @@ import { SkillsCatalogPage, useSkillsCatalogSearch } from "@/components/settings
@@ -2561,7 +2568,7 @@ index 075140352..ff9b6a8cc 100644
  import { TranscriptionSettings } from "@/components/settings/capabilities/TranscriptionSettings";
  import { WebSettings } from "@/components/settings/capabilities/WebSettings";
  import {
-@@ -149,6 +150,7 @@ export function SettingsPage({
+@@ -159,6 +160,7 @@ export function SettingsPage({
      selectSection: selectSectionNow,
      setLocalPrefs,
      settings,
@@ -2569,7 +2576,7 @@ index 075140352..ff9b6a8cc 100644
      t,
      token,
      transcriptionDirty,
-@@ -195,6 +197,7 @@ export function SettingsPage({
+@@ -205,6 +207,7 @@ export function SettingsPage({
      ["capabilities", [
        controller.imageEdits,
        controller.transcriptionEdits,
@@ -2577,7 +2584,7 @@ index 075140352..ff9b6a8cc 100644
        controller.webEdits,
        controller.runtimeConfigState.editOwner("capabilities"),
      ]],
-@@ -264,6 +267,29 @@ export function SettingsPage({
+@@ -347,6 +350,29 @@ export function SettingsPage({
      </RuntimeConfigSettings>
    );
  
@@ -2607,7 +2614,7 @@ index 075140352..ff9b6a8cc 100644
    const renderSettingsSection = (section: SettingsSectionKey, embedded = false): ReactNode => {
      if (!settings) return null;
      switch (section) {
-@@ -296,6 +322,13 @@ export function SettingsPage({
+@@ -383,6 +409,13 @@ export function SettingsPage({
                onChange={(enabled) => capabilityState.setTranscriptionForm((prev) => ({ ...prev, enabled }))}>
                {renderSection("voice", true)}
              </SettingsFeature>
@@ -2618,10 +2625,10 @@ index 075140352..ff9b6a8cc 100644
 +              onChange={(enabled) => capabilityState.setSpeechForm((prev) => ({ ...prev, enabled }))}>
 +              {renderSpeechSettings(true)}
 +            </SettingsFeature>
-             <SettingsFeature onClose={() => { void controller.webEdits.commit(); }} title={t("settings.runtimeConfig.groups.web.title")}
-               enabled={settings.runtime_config ? state.value("tools.web.enable") === true : settings.web.enable}
-               disabled={restartInProgress || state.saving === "web" || !settings.runtime_config}
-@@ -460,8 +493,8 @@ export function SettingsPage({
+             <SettingsFeature targetId="runtime-tools.web.enable"
+               openSignal={searchReveal?.featureDialog === "browser" ? searchReveal.nonce : undefined}
+               onClose={() => { void controller.webEdits.commit(); }} title={t("settings.runtimeConfig.groups.web.title")}
+@@ -551,8 +584,8 @@ export function SettingsPage({
              </ImageGenerationSettings>
            </div>
          );
@@ -2631,8 +2638,8 @@ index 075140352..ff9b6a8cc 100644
 +        const transcription = (
            <TranscriptionSettings
              editCompletion={controller.transcriptionEdits}
-             error={capabilityState.capabilityErrors.voice}
-@@ -479,6 +512,14 @@ export function SettingsPage({
+             advancedOpenSignal={searchReveal?.featureDialog === "voice" && searchReveal.openAdvanced ? searchReveal.nonce : undefined}
+@@ -571,6 +604,14 @@ export function SettingsPage({
              requiresRestartPending={sectionPending("voice")}
            />
          );
@@ -3435,7 +3442,7 @@ index 7abbfaa65..501169fc1 100644
        </section>
  
 diff --git a/webui/src/components/settings/useSettingsController.ts b/webui/src/components/settings/useSettingsController.ts
-index eb4c856d8..87390ed77 100644
+index 4085ac093..84f6960ef 100644
 --- a/webui/src/components/settings/useSettingsController.ts
 +++ b/webui/src/components/settings/useSettingsController.ts
 @@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
@@ -3486,7 +3493,7 @@ index eb4c856d8..87390ed77 100644
    const networkSafetyDirty = useCapabilityDirty(settings, networkSafetyForm, networkSafetyFormFromPayload);
  
    const configuredModelProviderOptions = useMemo(
-@@ -373,6 +377,7 @@ export function useSettingsController({
+@@ -372,6 +376,7 @@ export function useSettingsController({
        (provider) => provider.name === imageGenerationForm.provider,
      )?.configured));
    const transcriptionEdits = useEditCompletion(transcriptionForm, transcriptionDirty, capabilityActions.saveTranscriptionSettings);
@@ -3494,7 +3501,7 @@ index eb4c856d8..87390ed77 100644
    const webDraft = settings ? webSearchDraftState(settings, webSearchForm) : null;
    const webEdits = useEditCompletion(webSearchForm, webDraft?.dirty ?? false, capabilityActions.saveWebSearch,
      !webDraft?.missingCredential && (webSearchForm.provider !== "olostep" ||
-@@ -387,6 +392,7 @@ export function useSettingsController({
+@@ -386,6 +391,7 @@ export function useSettingsController({
      safetyEdits,
      imageEdits,
      transcriptionEdits,
@@ -3502,7 +3509,7 @@ index eb4c856d8..87390ed77 100644
      webEdits,
      systemState,
      systemActions,
-@@ -406,6 +412,7 @@ export function useSettingsController({
+@@ -405,6 +411,7 @@ export function useSettingsController({
      selectSection,
      setLocalPrefs,
      settings,
@@ -3511,7 +3518,7 @@ index eb4c856d8..87390ed77 100644
      token,
      transcriptionDirty,
 diff --git a/webui/src/dev/gallery/settings.tsx b/webui/src/dev/gallery/settings.tsx
-index 5cca0c2e6..51cbb1930 100644
+index c4e24be66..0804fb5d7 100644
 --- a/webui/src/dev/gallery/settings.tsx
 +++ b/webui/src/dev/gallery/settings.tsx
 @@ -2,6 +2,7 @@ import { useState } from "react";
@@ -3559,10 +3566,10 @@ index 5cca0c2e6..51cbb1930 100644
      code: '<TranscriptionSettings settings={settings} form={form} dirty={dirty} onChangeForm={setForm} onSave={save} {...actions} />' },
    { title: "controls.safety.title", files: ["capabilities/SecuritySettings"], Preview: SafetyPreview,
 diff --git a/webui/src/i18n/locales/en/common.json b/webui/src/i18n/locales/en/common.json
-index d0dcb672c..6ea209814 100644
+index 149b5ae2a..668dd52fd 100644
 --- a/webui/src/i18n/locales/en/common.json
 +++ b/webui/src/i18n/locales/en/common.json
-@@ -800,7 +800,8 @@
+@@ -795,7 +795,8 @@
        "capabilities": "Capabilities",
        "nativeHost": "Native host",
        "hostSafety": "App safety",
@@ -3572,12 +3579,12 @@ index d0dcb672c..6ea209814 100644
      },
      "models": {
        "requestOverridesHint": "Leave fields empty to use provider settings. Changing the provider clears these values.",
-@@ -954,9 +955,27 @@
-       "transcriptionModel": "Model",
+@@ -956,9 +957,27 @@
        "transcriptionLanguage": "Language",
        "voiceDuration": "Maximum duration (seconds)",
--      "voiceUpload": "Maximum upload size (MB)"
-+      "voiceUpload": "Maximum upload size (MB)",
+       "voiceUpload": "Maximum upload size (MB)",
+-      "streamingText": "Streaming text"
++      "streamingText": "Streaming text",
 +      "speech": "Voice replies",
 +      "speechMode": "Reply mode",
 +      "speechProvider": "Provider",
@@ -3601,7 +3608,7 @@ index d0dcb672c..6ea209814 100644
        "codeWrap": "Wrap long code lines for easier reading.",
        "browserNotifications": "Get task status notifications while this page is in the background.",
        "notificationReplyPreview": "Reply text may appear on your lock screen.",
-@@ -1184,7 +1203,8 @@
+@@ -1189,7 +1208,8 @@
        "model": "Current model",
        "webSearch": "Web search",
        "imageGeneration": "Image generation",
@@ -3611,7 +3618,7 @@ index d0dcb672c..6ea209814 100644
      },
      "usage": {
        "shortTitle": "Token usage",
-@@ -1735,6 +1755,30 @@
+@@ -1771,6 +1791,30 @@
        "configureProvider": "Configure provider",
        "languageAuto": "Auto",
        "invalidLanguage": "Use 2 or 3 letters, e.g. en"
@@ -3643,10 +3650,10 @@ index d0dcb672c..6ea209814 100644
    },
    "chat": {
 diff --git a/webui/src/i18n/locales/es/common.json b/webui/src/i18n/locales/es/common.json
-index 0bd0fbb86..e9f05cdef 100644
+index 35f0c3030..27481a07b 100644
 --- a/webui/src/i18n/locales/es/common.json
 +++ b/webui/src/i18n/locales/es/common.json
-@@ -791,6 +791,7 @@
+@@ -786,6 +786,7 @@
        "skills": "Habilidades"
      },
      "sections": {
@@ -3654,7 +3661,7 @@ index 0bd0fbb86..e9f05cdef 100644
        "interface": "Interfaz",
        "ai": "IA",
        "system": "Sistema",
-@@ -853,6 +854,17 @@
+@@ -854,6 +855,17 @@
        "large": "Texto de lectura grande"
      },
      "rows": {
@@ -3672,8 +3679,8 @@ index 0bd0fbb86..e9f05cdef 100644
        "theme": "Tema",
        "language": "Idioma",
        "provider": "Proveedor",
-@@ -897,6 +909,13 @@
-       "voiceUpload": "Tamaño máximo de carga (MB)"
+@@ -899,6 +911,13 @@
+       "streamingText": "Texto en streaming"
      },
      "help": {
 +      "speech": "Lee la respuesta del agente como un mensaje de voz. Primero se admiten los mensajes de voz de Telegram.",
@@ -3686,7 +3693,7 @@ index 0bd0fbb86..e9f05cdef 100644
        "codeWrap": "Ajusta las líneas largas de código para facilitar la lectura.",
        "jinaReader": "Prioriza Jina Reader para leer páginas.\n\nUsa Jina Reader para leer páginas web cuando esté disponible.",
        "imageProviderStatus": "Usa las credenciales guardadas en Proveedores.",
-@@ -987,6 +1006,7 @@
+@@ -992,6 +1011,7 @@
        }
      },
      "overview": {
@@ -3694,7 +3701,7 @@ index 0bd0fbb86..e9f05cdef 100644
        "model": "Modelo actual",
        "webSearch": "Búsqueda web",
        "imageGeneration": "Generación de imágenes",
-@@ -1730,6 +1750,30 @@
+@@ -1766,6 +1786,30 @@
        "rawInstructionsEmpty": "No hay instrucciones disponibles.",
        "detailDescription": "Detalles de {{name}}."
      },
@@ -3726,10 +3733,10 @@ index 0bd0fbb86..e9f05cdef 100644
        "selectProvider": "Seleccionar proveedor",
        "configureProvider": "Configurar proveedor",
 diff --git a/webui/src/i18n/locales/fr/common.json b/webui/src/i18n/locales/fr/common.json
-index 09714106e..55be6838f 100644
+index db1cd3702..fe93d2d47 100644
 --- a/webui/src/i18n/locales/fr/common.json
 +++ b/webui/src/i18n/locales/fr/common.json
-@@ -791,6 +791,7 @@
+@@ -786,6 +786,7 @@
        "skills": "Compétences"
      },
      "sections": {
@@ -3737,7 +3744,7 @@ index 09714106e..55be6838f 100644
        "interface": "Interface utilisateur",
        "ai": "IA",
        "system": "Système",
-@@ -853,6 +854,17 @@
+@@ -854,6 +855,17 @@
        "large": "Texte de lecture : grand"
      },
      "rows": {
@@ -3755,8 +3762,8 @@ index 09714106e..55be6838f 100644
        "theme": "Thème",
        "language": "Langue",
        "provider": "Fournisseur",
-@@ -897,6 +909,13 @@
-       "voiceUpload": "Taille maximale d’envoi (Mo)"
+@@ -899,6 +911,13 @@
+       "streamingText": "Texte en continu"
      },
      "help": {
 +      "speech": "Lit la réponse de l'agent sous forme de message vocal. Les messages vocaux Telegram sont pris en charge en premier.",
@@ -3769,7 +3776,7 @@ index 09714106e..55be6838f 100644
        "codeWrap": "Renvoyez les longues lignes de code à la ligne pour faciliter la lecture.",
        "jinaReader": "Privilégiez Jina Reader pour lire les pages.\n\nUtilise Jina Reader pour lire les pages web lorsque le service est disponible.",
        "imageProviderStatus": "Utilise les identifiants enregistrés dans Fournisseurs.",
-@@ -987,6 +1006,7 @@
+@@ -992,6 +1011,7 @@
        }
      },
      "overview": {
@@ -3777,7 +3784,7 @@ index 09714106e..55be6838f 100644
        "model": "Modèle actuel",
        "webSearch": "Recherche web",
        "imageGeneration": "Génération d’images",
-@@ -1730,6 +1750,30 @@
+@@ -1766,6 +1786,30 @@
        "rawInstructionsEmpty": "Aucune instruction disponible.",
        "detailDescription": "Détails de {{name}}."
      },
@@ -3809,10 +3816,10 @@ index 09714106e..55be6838f 100644
        "selectProvider": "Choisir un fournisseur",
        "configureProvider": "Configurer le fournisseur",
 diff --git a/webui/src/i18n/locales/he/common.json b/webui/src/i18n/locales/he/common.json
-index 07a76115c..4d95ab585 100644
+index 9b4c48523..5325dcc16 100644
 --- a/webui/src/i18n/locales/he/common.json
 +++ b/webui/src/i18n/locales/he/common.json
-@@ -791,6 +791,7 @@
+@@ -786,6 +786,7 @@
        "memory": "זיכרון"
      },
      "sections": {
@@ -3820,7 +3827,7 @@ index 07a76115c..4d95ab585 100644
        "interface": "ממשק",
        "ai": "בינה מלאכותית",
        "system": "מערכת",
-@@ -913,6 +914,17 @@
+@@ -914,6 +915,17 @@
        "large": "גדול"
      },
      "rows": {
@@ -3838,8 +3845,8 @@ index 07a76115c..4d95ab585 100644
        "theme": "ערכת נושא",
        "language": "שפה",
        "provider": "ספק",
-@@ -957,6 +969,13 @@
-       "voiceUpload": "גודל העלאה מרבי (MB)"
+@@ -959,6 +971,13 @@
+       "streamingText": "טקסט זורם"
      },
      "help": {
 +      "speech": "הקרא את תשובת הסוכן כהודעה קולית. הודעות קוליות של Telegram נתמכות תחילה.",
@@ -3852,7 +3859,7 @@ index 07a76115c..4d95ab585 100644
        "codeWrap": "גלישת שורות קוד ארוכות לקריאה נוחה.",
        "browserNotifications": "קבלת התראות על מצב המשימות כשהדף ברקע.",
        "notificationReplyPreview": "תוכן התשובה עשוי להופיע במסך הנעילה.",
-@@ -1181,6 +1200,7 @@
+@@ -1186,6 +1205,7 @@
        }
      },
      "overview": {
@@ -3860,7 +3867,7 @@ index 07a76115c..4d95ab585 100644
        "model": "מודל נוכחי",
        "webSearch": "חיפוש באינטרנט",
        "imageGeneration": "יצירת תמונות",
-@@ -1730,6 +1750,30 @@
+@@ -1766,6 +1786,30 @@
        "rawInstructionsEmpty": "תוכן קובץ המיומנות אינו זמין.",
        "detailDescription": "פרטים עבור {{name}}."
      },
@@ -3892,10 +3899,10 @@ index 07a76115c..4d95ab585 100644
        "selectProvider": "בחירת ספק",
        "configureProvider": "הגדרת ספק",
 diff --git a/webui/src/i18n/locales/id/common.json b/webui/src/i18n/locales/id/common.json
-index eb47719c8..87630a2cd 100644
+index 8c4c46a5f..06166bbb2 100644
 --- a/webui/src/i18n/locales/id/common.json
 +++ b/webui/src/i18n/locales/id/common.json
-@@ -791,6 +791,7 @@
+@@ -786,6 +786,7 @@
        "skills": "Keterampilan"
      },
      "sections": {
@@ -3903,7 +3910,7 @@ index eb47719c8..87630a2cd 100644
        "interface": "Antarmuka",
        "ai": "AI",
        "system": "Sistem",
-@@ -853,6 +854,17 @@
+@@ -854,6 +855,17 @@
        "large": "Teks bacaan besar"
      },
      "rows": {
@@ -3921,8 +3928,8 @@ index eb47719c8..87630a2cd 100644
        "theme": "Tema",
        "language": "Bahasa",
        "provider": "Penyedia",
-@@ -897,6 +909,13 @@
-       "voiceUpload": "Ukuran unggahan maksimum (MB)"
+@@ -899,6 +911,13 @@
+       "streamingText": "Teks streaming"
      },
      "help": {
 +      "speech": "Membacakan balasan agen sebagai pesan suara. Pesan suara Telegram didukung terlebih dahulu.",
@@ -3935,7 +3942,7 @@ index eb47719c8..87630a2cd 100644
        "codeWrap": "Bungkus baris kode panjang agar mudah dibaca.",
        "jinaReader": "Utamakan Jina Reader untuk membaca halaman.\n\nMenggunakan Jina Reader untuk membaca halaman web jika tersedia.",
        "imageProviderStatus": "Menggunakan kredensial tersimpan di Penyedia.",
-@@ -987,6 +1006,7 @@
+@@ -992,6 +1011,7 @@
        }
      },
      "overview": {
@@ -3943,7 +3950,7 @@ index eb47719c8..87630a2cd 100644
        "model": "Model saat ini",
        "webSearch": "Pencarian web",
        "imageGeneration": "Pembuatan gambar",
-@@ -1730,6 +1750,30 @@
+@@ -1766,6 +1786,30 @@
        "rawInstructionsEmpty": "Tidak ada instruksi.",
        "detailDescription": "Detail untuk {{name}}."
      },
@@ -3975,10 +3982,10 @@ index eb47719c8..87630a2cd 100644
        "selectProvider": "Pilih penyedia",
        "configureProvider": "Konfigurasi penyedia",
 diff --git a/webui/src/i18n/locales/ja/common.json b/webui/src/i18n/locales/ja/common.json
-index 3e0905c2b..bc3aa070c 100644
+index 60d0bc814..0b4a3d41c 100644
 --- a/webui/src/i18n/locales/ja/common.json
 +++ b/webui/src/i18n/locales/ja/common.json
-@@ -791,6 +791,7 @@
+@@ -786,6 +786,7 @@
        "skills": "スキル"
      },
      "sections": {
@@ -3986,7 +3993,7 @@ index 3e0905c2b..bc3aa070c 100644
        "interface": "インターフェース",
        "ai": "AI",
        "system": "システム",
-@@ -853,6 +854,17 @@
+@@ -854,6 +855,17 @@
        "large": "本文の文字サイズ：大"
      },
      "rows": {
@@ -4004,8 +4011,8 @@ index 3e0905c2b..bc3aa070c 100644
        "theme": "テーマ",
        "language": "言語",
        "provider": "プロバイダー",
-@@ -897,6 +909,13 @@
-       "voiceUpload": "最大アップロードサイズ（MB）"
+@@ -899,6 +911,13 @@
+       "streamingText": "ストリーミング表示"
      },
      "help": {
 +      "speech": "エージェントの返信を音声メッセージとして読み上げます。まず Telegram の音声メッセージに対応しています。",
@@ -4018,7 +4025,7 @@ index 3e0905c2b..bc3aa070c 100644
        "codeWrap": "長いコードを折り返して読みやすくします。",
        "jinaReader": "ページの読み取りに Jina Reader を優先します。\n\n利用可能な場合、Jina Reader でウェブページの内容を取得します。",
        "imageProviderStatus": "「プロバイダー」に保存した認証情報を使います。",
-@@ -987,6 +1006,7 @@
+@@ -992,6 +1011,7 @@
        }
      },
      "overview": {
@@ -4026,7 +4033,7 @@ index 3e0905c2b..bc3aa070c 100644
        "model": "現在のモデル",
        "webSearch": "Web 検索",
        "imageGeneration": "画像生成",
-@@ -1730,6 +1750,30 @@
+@@ -1766,6 +1786,30 @@
        "rawInstructionsEmpty": "指示はありません。",
        "detailDescription": "{{name}} の詳細。"
      },
@@ -4058,10 +4065,10 @@ index 3e0905c2b..bc3aa070c 100644
        "selectProvider": "プロバイダーを選択",
        "configureProvider": "プロバイダーを設定",
 diff --git a/webui/src/i18n/locales/ko/common.json b/webui/src/i18n/locales/ko/common.json
-index 2f3b4d9e3..8cdd42c68 100644
+index c8a9f964b..290f41f94 100644
 --- a/webui/src/i18n/locales/ko/common.json
 +++ b/webui/src/i18n/locales/ko/common.json
-@@ -791,6 +791,7 @@
+@@ -786,6 +786,7 @@
        "skills": "스킬"
      },
      "sections": {
@@ -4069,7 +4076,7 @@ index 2f3b4d9e3..8cdd42c68 100644
        "interface": "인터페이스",
        "ai": "AI",
        "system": "시스템",
-@@ -853,6 +854,17 @@
+@@ -854,6 +855,17 @@
        "large": "읽기 글자 크기: 크게"
      },
      "rows": {
@@ -4087,8 +4094,8 @@ index 2f3b4d9e3..8cdd42c68 100644
        "theme": "테마",
        "language": "언어",
        "provider": "제공업체",
-@@ -897,6 +909,13 @@
-       "voiceUpload": "최대 업로드 크기(MB)"
+@@ -899,6 +911,13 @@
+       "streamingText": "스트리밍 텍스트"
      },
      "help": {
 +      "speech": "에이전트의 답변을 음성 메시지로 읽어 줍니다. 먼저 Telegram 음성 메시지를 지원합니다.",
@@ -4101,7 +4108,7 @@ index 2f3b4d9e3..8cdd42c68 100644
        "codeWrap": "긴 코드를 줄바꿈해 읽기 쉽게 표시합니다.",
        "jinaReader": "페이지를 읽을 때 Jina Reader를 우선 사용합니다.\n\n사용 가능한 경우 Jina Reader로 웹 페이지 내용을 가져옵니다.",
        "imageProviderStatus": "제공업체에 저장한 인증 정보를 사용합니다.",
-@@ -987,6 +1006,7 @@
+@@ -992,6 +1011,7 @@
        }
      },
      "overview": {
@@ -4109,7 +4116,7 @@ index 2f3b4d9e3..8cdd42c68 100644
        "model": "현재 모델",
        "webSearch": "웹 검색",
        "imageGeneration": "이미지 생성",
-@@ -1730,6 +1750,30 @@
+@@ -1766,6 +1786,30 @@
        "rawInstructionsEmpty": "지침이 없습니다.",
        "detailDescription": "{{name}} 세부 정보."
      },
@@ -4141,10 +4148,10 @@ index 2f3b4d9e3..8cdd42c68 100644
        "selectProvider": "제공업체 선택",
        "configureProvider": "제공업체 설정",
 diff --git a/webui/src/i18n/locales/pt-BR/common.json b/webui/src/i18n/locales/pt-BR/common.json
-index 314965452..5fe6cae5f 100644
+index bf7ba354c..1cacfcf1e 100644
 --- a/webui/src/i18n/locales/pt-BR/common.json
 +++ b/webui/src/i18n/locales/pt-BR/common.json
-@@ -791,6 +791,7 @@
+@@ -786,6 +786,7 @@
        "skills": "Habilidades"
      },
      "sections": {
@@ -4152,7 +4159,7 @@ index 314965452..5fe6cae5f 100644
        "interface": "Interface do usuário",
        "ai": "IA",
        "system": "Sistema",
-@@ -913,6 +914,17 @@
+@@ -914,6 +915,17 @@
        "large": "Texto de leitura grande"
      },
      "rows": {
@@ -4170,8 +4177,8 @@ index 314965452..5fe6cae5f 100644
        "theme": "Tema",
        "language": "Idioma",
        "provider": "Provedor",
-@@ -957,6 +969,13 @@
-       "voiceUpload": "Tamanho máximo de upload (MB)"
+@@ -959,6 +971,13 @@
+       "streamingText": "Texto em streaming"
      },
      "help": {
 +      "speech": "Lê a resposta do agente como uma mensagem de voz. As mensagens de voz do Telegram são suportadas primeiro.",
@@ -4184,7 +4191,7 @@ index 314965452..5fe6cae5f 100644
        "codeWrap": "Quebre linhas longas de código para facilitar a leitura.",
        "browserNotifications": "Receba avisos sobre o estado das tarefas com esta página em segundo plano.",
        "notificationReplyPreview": "O texto das respostas pode aparecer na tela de bloqueio.",
-@@ -1181,6 +1200,7 @@
+@@ -1186,6 +1205,7 @@
        }
      },
      "overview": {
@@ -4192,7 +4199,7 @@ index 314965452..5fe6cae5f 100644
        "model": "Modelo atual",
        "webSearch": "Busca na web",
        "imageGeneration": "Geração de imagens",
-@@ -1730,6 +1750,30 @@
+@@ -1766,6 +1786,30 @@
        "rawInstructionsEmpty": "Nenhuma instrução disponível.",
        "detailDescription": "Detalhes de {{name}}."
      },
@@ -4224,10 +4231,10 @@ index 314965452..5fe6cae5f 100644
        "selectProvider": "Selecionar provedor",
        "configureProvider": "Configurar provedor",
 diff --git a/webui/src/i18n/locales/ru/common.json b/webui/src/i18n/locales/ru/common.json
-index d055178bb..89170dda1 100644
+index 8c65cd41d..d82ee2aa2 100644
 --- a/webui/src/i18n/locales/ru/common.json
 +++ b/webui/src/i18n/locales/ru/common.json
-@@ -791,6 +791,7 @@
+@@ -786,6 +786,7 @@
        "memory": "Память"
      },
      "sections": {
@@ -4235,7 +4242,7 @@ index d055178bb..89170dda1 100644
        "interface": "Интерфейс",
        "ai": "ИИ",
        "system": "Система",
-@@ -913,6 +914,17 @@
+@@ -914,6 +915,17 @@
        "large": "Крупный текст для чтения"
      },
      "rows": {
@@ -4253,8 +4260,8 @@ index d055178bb..89170dda1 100644
        "theme": "Тема",
        "language": "Язык",
        "provider": "Провайдер",
-@@ -957,6 +969,13 @@
-       "voiceUpload": "Максимальный размер загрузки (МБ)"
+@@ -959,6 +971,13 @@
+       "streamingText": "Потоковый текст"
      },
      "help": {
 +      "speech": "Озвучивать ответ агента голосовым сообщением. Сначала поддерживаются голосовые сообщения Telegram.",
@@ -4267,7 +4274,7 @@ index d055178bb..89170dda1 100644
        "codeWrap": "Переносить длинные строки кода для удобства чтения.",
        "browserNotifications": "Получать уведомления о состоянии задач, пока эта страница находится в фоне.",
        "notificationReplyPreview": "Текст ответа может отображаться на экране блокировки.",
-@@ -1181,6 +1200,7 @@
+@@ -1186,6 +1205,7 @@
        }
      },
      "overview": {
@@ -4275,7 +4282,7 @@ index d055178bb..89170dda1 100644
        "model": "Текущая модель",
        "webSearch": "Веб-поиск",
        "imageGeneration": "Генерация изображений",
-@@ -1730,6 +1750,30 @@
+@@ -1766,6 +1786,30 @@
        "rawInstructionsEmpty": "Нет содержимого файла навыка.",
        "detailDescription": "Сведения о {{name}}."
      },
@@ -4307,10 +4314,10 @@ index d055178bb..89170dda1 100644
        "selectProvider": "Выберите провайдера",
        "configureProvider": "Настроить провайдера",
 diff --git a/webui/src/i18n/locales/vi/common.json b/webui/src/i18n/locales/vi/common.json
-index 64a9c0e05..7ec0ceb45 100644
+index a392be4c3..a8af2f638 100644
 --- a/webui/src/i18n/locales/vi/common.json
 +++ b/webui/src/i18n/locales/vi/common.json
-@@ -791,6 +791,7 @@
+@@ -786,6 +786,7 @@
        "skills": "Kỹ năng"
      },
      "sections": {
@@ -4318,7 +4325,7 @@ index 64a9c0e05..7ec0ceb45 100644
        "interface": "Giao diện",
        "ai": "AI",
        "system": "Hệ thống",
-@@ -853,6 +854,17 @@
+@@ -854,6 +855,17 @@
        "large": "Cỡ chữ đọc lớn"
      },
      "rows": {
@@ -4336,8 +4343,8 @@ index 64a9c0e05..7ec0ceb45 100644
        "theme": "Chủ đề",
        "language": "Ngôn ngữ",
        "provider": "Nhà cung cấp",
-@@ -897,6 +909,13 @@
-       "voiceUpload": "Kích thước tải lên tối đa (MB)"
+@@ -899,6 +911,13 @@
+       "streamingText": "Văn bản truyền trực tiếp"
      },
      "help": {
 +      "speech": "Đọc câu trả lời của tác nhân dưới dạng tin nhắn thoại. Tin nhắn thoại Telegram được hỗ trợ trước tiên.",
@@ -4350,7 +4357,7 @@ index 64a9c0e05..7ec0ceb45 100644
        "codeWrap": "Ngắt dòng mã dài để dễ đọc.",
        "jinaReader": "Ưu tiên Jina Reader khi đọc trang.\n\nDùng Jina Reader để đọc nội dung trang web khi dịch vụ khả dụng.",
        "imageProviderStatus": "Dùng thông tin xác thực đã lưu trong Nhà cung cấp.",
-@@ -987,6 +1006,7 @@
+@@ -992,6 +1011,7 @@
        }
      },
      "overview": {
@@ -4358,7 +4365,7 @@ index 64a9c0e05..7ec0ceb45 100644
        "model": "Mô hình hiện tại",
        "webSearch": "Tìm kiếm web",
        "imageGeneration": "Tạo hình ảnh",
-@@ -1730,6 +1750,30 @@
+@@ -1766,6 +1786,30 @@
        "rawInstructionsEmpty": "Không có hướng dẫn.",
        "detailDescription": "Chi tiết cho {{name}}."
      },
@@ -4390,10 +4397,10 @@ index 64a9c0e05..7ec0ceb45 100644
        "selectProvider": "Chọn nhà cung cấp",
        "configureProvider": "Cấu hình nhà cung cấp",
 diff --git a/webui/src/i18n/locales/zh-CN/common.json b/webui/src/i18n/locales/zh-CN/common.json
-index d2d1b4718..fef06fe44 100644
+index a53a392b3..8bf6e2623 100644
 --- a/webui/src/i18n/locales/zh-CN/common.json
 +++ b/webui/src/i18n/locales/zh-CN/common.json
-@@ -791,6 +791,7 @@
+@@ -786,6 +786,7 @@
        "memory": "记忆"
      },
      "sections": {
@@ -4401,7 +4408,7 @@ index d2d1b4718..fef06fe44 100644
        "interface": "界面",
        "ai": "AI",
        "system": "系统",
-@@ -913,6 +914,17 @@
+@@ -914,6 +915,17 @@
        "large": "阅读字号：大"
      },
      "rows": {
@@ -4419,8 +4426,8 @@ index d2d1b4718..fef06fe44 100644
        "theme": "主题",
        "language": "语言",
        "provider": "提供商",
-@@ -957,6 +969,13 @@
-       "voiceUpload": "最大上传大小（MB）"
+@@ -959,6 +971,13 @@
+       "streamingText": "流式文字"
      },
      "help": {
 +      "speech": "将代理的回复朗读为语音消息。首先支持 Telegram 语音消息。",
@@ -4433,7 +4440,7 @@ index d2d1b4718..fef06fe44 100644
        "codeWrap": "长代码自动换行，方便阅读",
        "browserNotifications": "页面在后台时提醒任务状态。",
        "notificationReplyPreview": "锁屏时也可能显示回复内容。",
-@@ -1181,6 +1200,7 @@
+@@ -1186,6 +1205,7 @@
        }
      },
      "overview": {
@@ -4441,7 +4448,7 @@ index d2d1b4718..fef06fe44 100644
        "model": "当前模型",
        "webSearch": "网络搜索",
        "imageGeneration": "图片生成",
-@@ -1730,6 +1750,30 @@
+@@ -1766,6 +1786,30 @@
        "rawInstructionsEmpty": "暂无技能文件内容。",
        "detailDescription": "{{name}} 的详情。"
      },
@@ -4473,10 +4480,10 @@ index d2d1b4718..fef06fe44 100644
        "selectProvider": "选择提供商",
        "configureProvider": "配置提供商",
 diff --git a/webui/src/i18n/locales/zh-TW/common.json b/webui/src/i18n/locales/zh-TW/common.json
-index 58ac89487..9d4f6efd3 100644
+index 38baccafb..b49ded722 100644
 --- a/webui/src/i18n/locales/zh-TW/common.json
 +++ b/webui/src/i18n/locales/zh-TW/common.json
-@@ -791,6 +791,7 @@
+@@ -786,6 +786,7 @@
        "skills": "技能"
      },
      "sections": {
@@ -4484,7 +4491,7 @@ index 58ac89487..9d4f6efd3 100644
        "interface": "介面",
        "ai": "AI",
        "system": "系統",
-@@ -853,6 +854,17 @@
+@@ -854,6 +855,17 @@
        "large": "閱讀字級：大"
      },
      "rows": {
@@ -4502,8 +4509,8 @@ index 58ac89487..9d4f6efd3 100644
        "theme": "主題",
        "language": "語言",
        "provider": "供應商",
-@@ -897,6 +909,13 @@
-       "voiceUpload": "上傳大小上限（MB）"
+@@ -899,6 +911,13 @@
+       "streamingText": "串流文字"
      },
      "help": {
 +      "speech": "將代理的回覆朗讀為語音訊息。首先支援 Telegram 語音訊息。",
@@ -4516,7 +4523,7 @@ index 58ac89487..9d4f6efd3 100644
        "codeWrap": "長程式碼自動換行，方便閱讀",
        "jinaReader": "優先用 Jina Reader 讀取網頁\n\n讀取網頁時，優先使用可用的 Jina Reader。",
        "imageProviderStatus": "使用提供商頁儲存的憑據",
-@@ -987,6 +1006,7 @@
+@@ -992,6 +1011,7 @@
        }
      },
      "overview": {
@@ -4524,7 +4531,7 @@ index 58ac89487..9d4f6efd3 100644
        "model": "目前模型",
        "webSearch": "網路搜尋",
        "imageGeneration": "圖片生成",
-@@ -1730,6 +1750,30 @@
+@@ -1766,6 +1786,30 @@
        "rawInstructionsEmpty": "沒有技能檔案內容。",
        "detailDescription": "{{name}} 的詳細資訊。"
      },
@@ -4556,19 +4563,19 @@ index 58ac89487..9d4f6efd3 100644
        "selectProvider": "選擇供應商",
        "configureProvider": "設定供應商",
 diff --git a/webui/src/lib/api.ts b/webui/src/lib/api.ts
-index 25d07e82e..6bf0fba45 100644
+index 0baae57e9..ee005bf01 100644
 --- a/webui/src/lib/api.ts
 +++ b/webui/src/lib/api.ts
-@@ -48,6 +48,8 @@ import type {
+@@ -49,6 +49,8 @@ import type {
+   SkillsTrendsPayload,
    SkillsTrendingPayload,
    SlashCommand,
-   SlashCommandLifecycle,
 +  SpeechSettingsUpdate,
 +  SpeechVoicesPayload,
    SubagentTaskSnapshot,
    SubagentTasksPayload,
-   TranscriptionSettingsUpdate,
-@@ -1567,6 +1569,68 @@ export async function updateTranscriptionSettings(
+   SlashCommandLifecycle,
+@@ -1574,6 +1576,68 @@ export async function updateTranscriptionSettings(
    );
  }
  
@@ -4638,10 +4645,10 @@ index 25d07e82e..6bf0fba45 100644
  export async function updateRuntimeConfigSettings(
    transport: WebUIMutationTransport,
 diff --git a/webui/src/lib/types.ts b/webui/src/lib/types.ts
-index 34be96d12..56c708337 100644
+index a8038c8ca..ac8a01003 100644
 --- a/webui/src/lib/types.ts
 +++ b/webui/src/lib/types.ts
-@@ -1017,6 +1017,7 @@ export interface SettingsPayload extends RestartState {
+@@ -958,6 +958,7 @@ export interface SettingsPayload extends RestartState {
        default_api_base?: string | null;
      }>;
    };
@@ -4649,7 +4656,7 @@ index 34be96d12..56c708337 100644
    runtime: {
      config_path: string;
      workspace_path: string;
-@@ -1557,6 +1558,65 @@ export interface TranscriptionSettingsUpdate {
+@@ -1500,6 +1501,65 @@ export interface TranscriptionSettingsUpdate {
    maxUploadMb: number;
  }
  
@@ -4865,3 +4872,6 @@ index 693275df8..067e8e769 100644
    it("saves optional-key, required-key, and concurrent credential drafts for web search providers", async () => {
      const optionalPayload = {
        ...settingsPayload(),
+-- 
+2.55.0.windows.5
+

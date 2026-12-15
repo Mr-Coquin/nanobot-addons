@@ -1,4 +1,4 @@
-From 79c3fe053d2a3f51329ac9729d076553f4f8b370 Mon Sep 17 00:00:00 2001
+From 50463ece8f5c695c604d55ba85b5e347eb616807 Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 20:56:17 +0200
 Subject: [PATCH 2/5] feat(webui): add the Files panel to the thread header
@@ -612,7 +612,7 @@ index fc3b10d6c..bb1e2a6aa 100644
            temporaryChatEnabled={temporaryChatEnabled}
            temporaryChatDisabled={temporaryChatDisabled}
 diff --git a/webui/src/components/thread/ThreadShell.tsx b/webui/src/components/thread/ThreadShell.tsx
-index 85661f7dd..78dcfc844 100644
+index fabc7068c..4ed390cda 100644
 --- a/webui/src/components/thread/ThreadShell.tsx
 +++ b/webui/src/components/thread/ThreadShell.tsx
 @@ -9,6 +9,7 @@ import { composerUsageSnapshots, type ComposerUsageSnapshot } from "@/lib/model-
@@ -623,7 +623,7 @@ index 85661f7dd..78dcfc844 100644
  import { PreviewPane } from "@/components/PreviewPane";
  import { FileActionsProvider } from "@/components/FileActions";
  import { createFilePreviewResource } from "@/lib/file-preview-resource";
-@@ -1581,12 +1582,16 @@ function ThreadShellContent({
+@@ -1678,12 +1679,16 @@ function ThreadShellContent({
      />
    ) : undefined;
  
@@ -640,7 +640,7 @@ index 85661f7dd..78dcfc844 100644
        actions={headerActions}
        temporaryChatEnabled={temporaryChatEnabled}
        temporaryChatDisabled={booting || turnActive}
-@@ -1609,6 +1614,7 @@ function ThreadShellContent({
+@@ -1706,6 +1711,7 @@ function ThreadShellContent({
        hideThemeButton={hideThemeButton}
        hideTitle={hideHeaderTitle}
        actions={actionsPortaled ? undefined : headerActions}
@@ -649,7 +649,7 @@ index 85661f7dd..78dcfc844 100644
        promptNavigatorAction={actionsPortaled ? undefined : promptNavigatorAction}
        sessionInfoAction={actionsPortaled ? undefined : sessionInfoAction}
 diff --git a/webui/src/i18n/locales/en/common.json b/webui/src/i18n/locales/en/common.json
-index cb57f2b7f..9a64ae3bc 100644
+index 149b5ae2a..3932e7fab 100644
 --- a/webui/src/i18n/locales/en/common.json
 +++ b/webui/src/i18n/locales/en/common.json
 @@ -1,4 +1,31 @@
@@ -684,7 +684,7 @@ index cb57f2b7f..9a64ae3bc 100644
    "updates": {
      "guide": {
        "entry": "Update via {{method}}",
-@@ -2495,7 +2522,8 @@
+@@ -2509,7 +2536,8 @@
      "failed": "Could not preview this file.",
      "routeMissing": "File preview needs the latest gateway. Restart nanobot gateway and try again.",
      "resize": "Resize file preview",
@@ -695,7 +695,7 @@ index cb57f2b7f..9a64ae3bc 100644
    "code": {
      "fallbackLanguage": "code",
 diff --git a/webui/src/i18n/locales/es/common.json b/webui/src/i18n/locales/es/common.json
-index 158faeba2..e77a7b2b5 100644
+index 35f0c3030..54c96c303 100644
 --- a/webui/src/i18n/locales/es/common.json
 +++ b/webui/src/i18n/locales/es/common.json
 @@ -1,4 +1,31 @@
@@ -730,7 +730,7 @@ index 158faeba2..e77a7b2b5 100644
    "updates": {
      "guide": {
        "entry": "Actualizar mediante {{method}}",
-@@ -2495,7 +2522,8 @@
+@@ -2509,7 +2536,8 @@
      "failed": "No se pudo previsualizar este archivo.",
      "routeMissing": "La vista previa necesita el gateway más reciente. Reinicia nanobot gateway e inténtalo de nuevo.",
      "resize": "Cambiar el tamaño de la vista previa",
@@ -741,7 +741,7 @@ index 158faeba2..e77a7b2b5 100644
    "code": {
      "fallbackLanguage": "código",
 diff --git a/webui/src/i18n/locales/fr/common.json b/webui/src/i18n/locales/fr/common.json
-index 7a75bdf7a..1fd80fb8f 100644
+index db1cd3702..e6ff76a3c 100644
 --- a/webui/src/i18n/locales/fr/common.json
 +++ b/webui/src/i18n/locales/fr/common.json
 @@ -1,4 +1,31 @@
@@ -776,7 +776,7 @@ index 7a75bdf7a..1fd80fb8f 100644
    "updates": {
      "guide": {
        "entry": "Mettre à jour via {{method}}",
-@@ -2495,7 +2522,8 @@
+@@ -2509,7 +2536,8 @@
      "failed": "Impossible de prévisualiser ce fichier.",
      "routeMissing": "L’aperçu du fichier nécessite le dernier gateway. Redémarrez nanobot gateway puis réessayez.",
      "resize": "Redimensionner l’aperçu du fichier",
@@ -787,7 +787,7 @@ index 7a75bdf7a..1fd80fb8f 100644
    "code": {
      "fallbackLanguage": "code",
 diff --git a/webui/src/i18n/locales/he/common.json b/webui/src/i18n/locales/he/common.json
-index 1ffecd4ca..6a815d61d 100644
+index 9b4c48523..1823f66e7 100644
 --- a/webui/src/i18n/locales/he/common.json
 +++ b/webui/src/i18n/locales/he/common.json
 @@ -1,4 +1,31 @@
@@ -822,7 +822,7 @@ index 1ffecd4ca..6a815d61d 100644
    "updates": {
      "guide": {
        "entry": "עדכון דרך {{method}}",
-@@ -2504,7 +2531,8 @@
+@@ -2518,7 +2545,8 @@
      "failed": "לא ניתן להציג תצוגה מקדימה לקובץ הזה.",
      "routeMissing": "תצוגה מקדימה דורשת גרסה עדכנית של שער החיבור. יש להפעיל מחדש את שער החיבור של nanobot ולנסות שוב.",
      "resize": "שינוי גודל תצוגת הקובץ",
@@ -833,7 +833,7 @@ index 1ffecd4ca..6a815d61d 100644
    "code": {
      "fallbackLanguage": "קוד",
 diff --git a/webui/src/i18n/locales/id/common.json b/webui/src/i18n/locales/id/common.json
-index 3835d4a77..fa565cb2c 100644
+index 8c4c46a5f..802d451b8 100644
 --- a/webui/src/i18n/locales/id/common.json
 +++ b/webui/src/i18n/locales/id/common.json
 @@ -1,4 +1,31 @@
@@ -868,7 +868,7 @@ index 3835d4a77..fa565cb2c 100644
    "updates": {
      "guide": {
        "entry": "Perbarui melalui {{method}}",
-@@ -2495,7 +2522,8 @@
+@@ -2509,7 +2536,8 @@
      "failed": "Tidak dapat mempratinjau file ini.",
      "routeMissing": "Pratinjau file memerlukan gateway terbaru. Mulai ulang nanobot gateway lalu coba lagi.",
      "resize": "Ubah ukuran pratinjau file",
@@ -879,7 +879,7 @@ index 3835d4a77..fa565cb2c 100644
    "code": {
      "fallbackLanguage": "kode",
 diff --git a/webui/src/i18n/locales/ja/common.json b/webui/src/i18n/locales/ja/common.json
-index 3f2bc5010..c05cce437 100644
+index 60d0bc814..8ef6a2c8b 100644
 --- a/webui/src/i18n/locales/ja/common.json
 +++ b/webui/src/i18n/locales/ja/common.json
 @@ -1,4 +1,31 @@
@@ -914,7 +914,7 @@ index 3f2bc5010..c05cce437 100644
    "updates": {
      "guide": {
        "entry": "{{method}}で更新",
-@@ -2495,7 +2522,8 @@
+@@ -2509,7 +2536,8 @@
      "failed": "このファイルをプレビューできませんでした。",
      "routeMissing": "ファイルプレビューには最新の gateway が必要です。nanobot gateway を再起動してから再試行してください。",
      "resize": "ファイルプレビューの幅を変更",
@@ -925,7 +925,7 @@ index 3f2bc5010..c05cce437 100644
    "code": {
      "fallbackLanguage": "コード",
 diff --git a/webui/src/i18n/locales/ko/common.json b/webui/src/i18n/locales/ko/common.json
-index 0a248b2ed..9dbe8477f 100644
+index c8a9f964b..d71f0f873 100644
 --- a/webui/src/i18n/locales/ko/common.json
 +++ b/webui/src/i18n/locales/ko/common.json
 @@ -1,4 +1,31 @@
@@ -960,7 +960,7 @@ index 0a248b2ed..9dbe8477f 100644
    "updates": {
      "guide": {
        "entry": "{{method}}로 업데이트",
-@@ -2495,7 +2522,8 @@
+@@ -2509,7 +2536,8 @@
      "failed": "이 파일을 미리 볼 수 없습니다.",
      "routeMissing": "파일 미리보기에는 최신 gateway가 필요합니다. nanobot gateway를 다시 시작한 뒤 다시 시도하세요.",
      "resize": "파일 미리보기 크기 조절",
@@ -971,7 +971,7 @@ index 0a248b2ed..9dbe8477f 100644
    "code": {
      "fallbackLanguage": "코드",
 diff --git a/webui/src/i18n/locales/pt-BR/common.json b/webui/src/i18n/locales/pt-BR/common.json
-index 82075b478..f650d881a 100644
+index bf7ba354c..537a5a8d7 100644
 --- a/webui/src/i18n/locales/pt-BR/common.json
 +++ b/webui/src/i18n/locales/pt-BR/common.json
 @@ -1,4 +1,31 @@
@@ -1006,7 +1006,7 @@ index 82075b478..f650d881a 100644
    "updates": {
      "guide": {
        "entry": "Atualizar via {{method}}",
-@@ -2495,7 +2522,8 @@
+@@ -2509,7 +2536,8 @@
      "failed": "Não foi possível pré-visualizar este arquivo.",
      "routeMissing": "A pré-visualização de arquivo precisa do gateway mais recente. Reinicie o nanobot gateway e tente novamente.",
      "resize": "Redimensionar pré-visualização de arquivo",
@@ -1017,7 +1017,7 @@ index 82075b478..f650d881a 100644
    "code": {
      "fallbackLanguage": "código",
 diff --git a/webui/src/i18n/locales/ru/common.json b/webui/src/i18n/locales/ru/common.json
-index 51f6aff29..54b234fcb 100644
+index 8c65cd41d..99663d8dd 100644
 --- a/webui/src/i18n/locales/ru/common.json
 +++ b/webui/src/i18n/locales/ru/common.json
 @@ -1,4 +1,31 @@
@@ -1052,7 +1052,7 @@ index 51f6aff29..54b234fcb 100644
    "updates": {
      "guide": {
        "entry": "Обновление через {{method}}",
-@@ -2513,7 +2540,8 @@
+@@ -2527,7 +2554,8 @@
      "failed": "Не удалось просмотреть этот файл.",
      "routeMissing": "Для предпросмотра файла требуется последняя версия gateway. Перезапустите nanobot gateway и повторите попытку.",
      "resize": "Изменить размер предпросмотра",
@@ -1063,7 +1063,7 @@ index 51f6aff29..54b234fcb 100644
    "code": {
      "fallbackLanguage": "код",
 diff --git a/webui/src/i18n/locales/vi/common.json b/webui/src/i18n/locales/vi/common.json
-index 11944e76d..33e09de3d 100644
+index a392be4c3..800e431a7 100644
 --- a/webui/src/i18n/locales/vi/common.json
 +++ b/webui/src/i18n/locales/vi/common.json
 @@ -1,4 +1,31 @@
@@ -1098,7 +1098,7 @@ index 11944e76d..33e09de3d 100644
    "updates": {
      "guide": {
        "entry": "Cập nhật qua {{method}}",
-@@ -2495,7 +2522,8 @@
+@@ -2509,7 +2536,8 @@
      "failed": "Không thể xem trước tệp này.",
      "routeMissing": "Xem trước tệp cần gateway mới nhất. Hãy khởi động lại nanobot gateway rồi thử lại.",
      "resize": "Đổi kích thước bản xem trước tệp",
@@ -1109,7 +1109,7 @@ index 11944e76d..33e09de3d 100644
    "code": {
      "fallbackLanguage": "mã",
 diff --git a/webui/src/i18n/locales/zh-CN/common.json b/webui/src/i18n/locales/zh-CN/common.json
-index 98a74a2ec..4a6ae4a44 100644
+index a53a392b3..20dd2c6af 100644
 --- a/webui/src/i18n/locales/zh-CN/common.json
 +++ b/webui/src/i18n/locales/zh-CN/common.json
 @@ -1,4 +1,31 @@
@@ -1144,7 +1144,7 @@ index 98a74a2ec..4a6ae4a44 100644
    "updates": {
      "guide": {
        "entry": "通过{{method}}更新",
-@@ -2495,7 +2522,8 @@
+@@ -2509,7 +2536,8 @@
      "failed": "无法预览这个文件。",
      "routeMissing": "文件预览需要最新的网关。请重启 nanobot gateway 后再试。",
      "resize": "调整文件预览宽度",
@@ -1155,7 +1155,7 @@ index 98a74a2ec..4a6ae4a44 100644
    "code": {
      "fallbackLanguage": "代码",
 diff --git a/webui/src/i18n/locales/zh-TW/common.json b/webui/src/i18n/locales/zh-TW/common.json
-index 931d7c501..4edfbcfa2 100644
+index 38baccafb..a88a4e2cb 100644
 --- a/webui/src/i18n/locales/zh-TW/common.json
 +++ b/webui/src/i18n/locales/zh-TW/common.json
 @@ -1,4 +1,31 @@
@@ -1190,7 +1190,7 @@ index 931d7c501..4edfbcfa2 100644
    "updates": {
      "guide": {
        "entry": "透過{{method}}更新",
-@@ -2495,7 +2522,8 @@
+@@ -2509,7 +2536,8 @@
      "failed": "無法預覽這個檔案。",
      "routeMissing": "檔案預覽需要最新版本的閘道。請重新啟動 nanobot 閘道後再試一次。",
      "resize": "調整檔案預覽寬度",
@@ -1201,10 +1201,10 @@ index 931d7c501..4edfbcfa2 100644
    "code": {
      "fallbackLanguage": "程式碼",
 diff --git a/webui/src/lib/api.ts b/webui/src/lib/api.ts
-index 94012fbf8..b0cc9e691 100644
+index 0baae57e9..6794455a9 100644
 --- a/webui/src/lib/api.ts
 +++ b/webui/src/lib/api.ts
-@@ -103,7 +103,7 @@ export interface WebUIMutationTransport {
+@@ -105,7 +105,7 @@ export interface WebUIMutationTransport {
    ): Promise<T>;
  }
  
@@ -1923,3 +1923,6 @@ index 000000000..7a8690301
 +    expect(await screen.findByRole("tooltip")).toHaveTextContent(longName);
 +  });
 +});
+-- 
+2.55.0.windows.5
+

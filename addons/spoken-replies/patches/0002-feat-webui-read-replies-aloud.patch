@@ -1,7 +1,7 @@
-From bef8f87bb9540ce050636f373e4d9d48ade00da9 Mon Sep 17 00:00:00 2001
+From b347ac92e6d4507828721d8cd7a238b6f2b9fe36 Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 22:08:14 +0200
-Subject: [PATCH 2/5] feat(webui): read replies aloud
+Subject: [PATCH 2/6] feat(webui): read replies aloud
 
 Add a speaker button to finished assistant messages, read the reply
 aloud automatically after a dictated message (speech.mode voice-in) or
@@ -48,10 +48,10 @@ through an authenticated endpoint; Safari gets mp3 via ffmpeg.
  create mode 100644 webui/src/tests/speech-playback.test.tsx
 
 diff --git a/docs/configuration.md b/docs/configuration.md
-index a69944c6c..a098ad295 100644
+index b2df3be65..1b46e9a46 100644
 --- a/docs/configuration.md
 +++ b/docs/configuration.md
-@@ -1799,6 +1799,16 @@ Speaches accepts `mp3`, `wav`, and `flac`, but not `opus` or `aac`. The default
+@@ -1797,6 +1797,16 @@ Speaches accepts `mp3`, `wav`, and `flac`, but not `opus` or `aac`. The default
  
  Because most self-hosted servers return mp3 or wav, install `ffmpeg` to get true Telegram voice notes, or set `fallback` to `"audio"` to send a player card.
  
@@ -152,7 +152,7 @@ index ef30d18fd..a6d33cc49 100644
      """Return the configured provider's voice catalog, or [] on any failure."""
      resolved = resolve_speech_config(config)
 diff --git a/nanobot/webui/settings_capabilities.py b/nanobot/webui/settings_capabilities.py
-index 60bd6e49b..56b26ee76 100644
+index 11cf2c993..f6c876a12 100644
 --- a/nanobot/webui/settings_capabilities.py
 +++ b/nanobot/webui/settings_capabilities.py
 @@ -10,6 +10,7 @@ from nanobot.agent.tools.web import SEARCH_PROVIDER_OPTIONS
@@ -163,7 +163,7 @@ index 60bd6e49b..56b26ee76 100644
      synthesize_speech_sample,
  )
  from nanobot.audio.speech_registry import (
-@@ -628,6 +629,24 @@ async def speech_preview_bytes(
+@@ -631,6 +632,24 @@ async def speech_preview_bytes(
          raise WebUISettingsError(str(exc), status=502) from exc
  
  
@@ -189,7 +189,7 @@ index 60bd6e49b..56b26ee76 100644
      """Return the network-related fields embedded in the advanced DTO."""
      return {
 diff --git a/nanobot/webui/settings_routes.py b/nanobot/webui/settings_routes.py
-index 0de6a5c1c..293b1b5ce 100644
+index 50e19efef..ee107b520 100644
 --- a/nanobot/webui/settings_routes.py
 +++ b/nanobot/webui/settings_routes.py
 @@ -130,6 +130,7 @@ _SETTINGS_ROUTES = {
@@ -200,7 +200,7 @@ index 0de6a5c1c..293b1b5ce 100644
      "/api/settings/network-safety/update": _SettingsRoute("capabilities", "network-update", "settings.network_safety.update"),
      "/api/settings/sandbox/check": _SettingsRoute("system", "sandbox-check", "settings.sandbox.check"),
      "/api/settings/runtime-config/update": _SettingsRoute("system", "runtime-config-update", "settings.runtime_config.update"),
-@@ -258,6 +259,8 @@ class WebUISettingsRouter:
+@@ -267,6 +268,8 @@ class WebUISettingsRouter:
              return await self._handle_mcp_oauth_status(request)
          if path == "/api/settings/speech/preview":
              return await self._handle_speech_preview(request)
@@ -209,7 +209,7 @@ index 0de6a5c1c..293b1b5ce 100644
          accept_encoding = combined_list_header(request.headers, "Accept-Encoding")
          if path == "/api/settings":
              token = _CURRENT_ACCEPT_ENCODING.set(accept_encoding)
-@@ -449,6 +452,23 @@ class WebUISettingsRouter:
+@@ -457,6 +460,23 @@ class WebUISettingsRouter:
              data, content_type=content_type, extra_headers=[("Cache-Control", "no-store")],
          )
  
@@ -230,14 +230,14 @@ index 0de6a5c1c..293b1b5ce 100644
 +            data, content_type=content_type, extra_headers=[("Cache-Control", "no-store")],
 +        )
 +
-     def _handle_settings_usage(self, request: WsRequest) -> Response:
+     def _handle_settings_usage(self, request: WsRequest, accept_encoding: str) -> Response:
          details = contracts.query_first(self._parse_query(request.path), "details")
          if details not in (None, "true", "false"):
 diff --git a/tests/webui/test_settings_api.py b/tests/webui/test_settings_api.py
-index b17e88cc8..7ae85bcd4 100644
+index 06173647e..6ebc56105 100644
 --- a/tests/webui/test_settings_api.py
 +++ b/tests/webui/test_settings_api.py
-@@ -1733,6 +1733,77 @@ async def test_speech_voices_and_preview(
+@@ -1829,6 +1829,77 @@ async def test_speech_voices_and_preview(
          assert exc.value.status == 400
  
  
@@ -316,10 +316,10 @@ index b17e88cc8..7ae85bcd4 100644
      tmp_path: Path,
      monkeypatch: pytest.MonkeyPatch,
 diff --git a/tests/webui/test_settings_routes.py b/tests/webui/test_settings_routes.py
-index aa977a3a5..25999a310 100644
+index 9f5106752..299f4e226 100644
 --- a/tests/webui/test_settings_routes.py
 +++ b/tests/webui/test_settings_routes.py
-@@ -838,6 +838,62 @@ async def test_automatic_model_api_read_resolves_drafts_without_saving_or_probin
+@@ -848,6 +848,62 @@ async def test_automatic_model_api_read_resolves_drafts_without_saving_or_probin
          assert WebUISettingsRouter.is_mutation_path(route) is False
  
  
@@ -383,10 +383,10 @@ index aa977a3a5..25999a310 100644
  async def test_config_and_provider_mutations_refresh_live_runtime_and_guard_schema(
      tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 diff --git a/webui/src/components/MessageBubble.tsx b/webui/src/components/MessageBubble.tsx
-index aee86bed2..9c7e1e46a 100644
+index bec25404a..583050cac 100644
 --- a/webui/src/components/MessageBubble.tsx
 +++ b/webui/src/components/MessageBubble.tsx
-@@ -15,7 +15,11 @@ import {
+@@ -16,7 +16,11 @@ import {
    CircleAlert,
    EditIcon,
    ForkArrow,
@@ -398,7 +398,7 @@ index aee86bed2..9c7e1e46a 100644
    Wrench,
  } from "@/icons";
  import { useTranslation } from "react-i18next";
-@@ -36,6 +40,7 @@ import { PendingEdgeOverlay, usePendingEdgeState, type PendingEdgeState } from "
+@@ -37,6 +41,7 @@ import { PendingEdgeOverlay, usePendingEdgeState, type PendingEdgeState } from "
  import { SlashCommandText } from "@/components/SlashCommandText";
  import { DiffViewportContext } from "@/components/thread/activity/DiffViewportContext";
  import { ReasoningRow } from "@/components/thread/activity/ReasoningRow";
@@ -406,7 +406,7 @@ index aee86bed2..9c7e1e46a 100644
  import { StreamingLabelSheen } from "@/components/ui/streaming-label-sheen";
  import { ThreadDivider } from "@/components/thread/ThreadDivider";
  import { ContextCompactionNotice } from "@/components/thread/ContextCompactionNotice";
-@@ -98,6 +103,78 @@ export function MessageCopyButton({ message, className }: { message: UIMessage;
+@@ -99,6 +104,78 @@ export function MessageCopyButton({ message, className }: { message: UIMessage;
    </button></HoverHint>;
  }
  
@@ -485,18 +485,18 @@ index aee86bed2..9c7e1e46a 100644
  interface MessageBlockMenuActionsProps {
    message: UIMessage;
    isTurnStreaming?: boolean;
-@@ -158,6 +235,7 @@ export function MessageBlockMenuActions({
+@@ -159,6 +236,7 @@ export function MessageBlockMenuActions({
      <div className={sheet ? "flex w-full flex-col gap-1" : "flex min-w-0 flex-col items-start"}>
        <div className={sheet ? "flex flex-col items-stretch gap-1" : "flex max-w-full items-center"}>
          {!sheet && hasText ? <MessageCopyButton message={message} className="shrink-0" /> : null}
 +        <MessageSpeakButton message={message} className={sheet ? undefined : "shrink-0"} sheet={sheet} />
-         {!sheet && fallbackSources}
+         {!sheet && !isTurnStreaming && fallbackSources}
          {onEdit ? (
            <HoverHint enabled={!sheet} content={editDisabledReason || t("message.editMessage")}>
-@@ -504,6 +582,7 @@ export function MessageBubble({
-           {media.length > 0 ? <MessageMedia media={media} align="left" /> : null}
-         </InlineImageProvider>
-       )}
+@@ -549,6 +627,7 @@ function AssistantMessageBody({
+           {t("message.assistantAnswerReady")}
+         </span>
+       ) : null}
 +      <SpeechListenPrompt message={message} />
      </div>
    );
@@ -691,13 +691,13 @@ index 000000000..b8412f48d
 +  return <SpeechPlaybackContext.Provider value={value}>{children}</SpeechPlaybackContext.Provider>;
 +}
 diff --git a/webui/src/components/thread/ThreadComposer.tsx b/webui/src/components/thread/ThreadComposer.tsx
-index b4b7d6994..5829cae6b 100644
+index 975f7205a..500d0b39a 100644
 --- a/webui/src/components/thread/ThreadComposer.tsx
 +++ b/webui/src/components/thread/ThreadComposer.tsx
-@@ -10,6 +10,7 @@ import {
+@@ -9,6 +9,7 @@ import {
+   EditIcon,
    Maximize2,
    Minimize2,
-   Quote,
 +  SpeakerIcon,
    ToolRunIcon,
    Trash2,
@@ -716,7 +716,7 @@ index b4b7d6994..5829cae6b 100644
  import {
    WorkspaceAccessMenu,
    WorkspaceProjectPicker,
-@@ -556,6 +559,8 @@ export function ThreadComposer({
+@@ -564,6 +567,8 @@ export const ThreadComposer = memo(function ThreadComposer({
      requestAnimationFrame(() => textareaRef.current?.focus());
    }, []);
    const showToast = useToast();
@@ -725,7 +725,7 @@ index b4b7d6994..5829cae6b 100644
    const beginError = useToastAttempt(`${draftKey}:${scopeIdentity}`);
    const beginPresetError = useToastAttempt(onInspectImagePreset);
    const reportError = useCallback((message: string) => {
-@@ -1366,6 +1371,7 @@ export function ThreadComposer({
+@@ -1382,6 +1387,7 @@ export const ThreadComposer = memo(function ThreadComposer({
    const appendTranscription = useCallback((text: string) => {
      const transcript = text.trim();
      if (!transcript) return;
@@ -733,7 +733,7 @@ index b4b7d6994..5829cae6b 100644
      setDraft((current) => {
        if (!current.value.trim()) return { value: transcript, anchors: [] };
        const end = current.value.length;
-@@ -1374,7 +1380,7 @@ export function ThreadComposer({
+@@ -1390,7 +1396,7 @@ export const ThreadComposer = memo(function ThreadComposer({
      setSlashMenuDismissed(false);
      setCliAppMenuDismissed(false);
      focusTextarea();
@@ -742,7 +742,7 @@ index b4b7d6994..5829cae6b 100644
  
    const {
      recorder: voiceRecorder,
-@@ -1921,6 +1927,26 @@ export function ThreadComposer({
+@@ -1938,6 +1944,26 @@ export const ThreadComposer = memo(function ThreadComposer({
    const usageInMeta = mobileWorkspaceControls || narrowUsageControls;
    const usageControl = !isRecording
      ? renderContextUsage?.({ showLabel: usageInMeta, compactLabel: mobileWorkspaceControls }) : null;
@@ -769,7 +769,7 @@ index b4b7d6994..5829cae6b 100644
    const inputTextClasses = cn(
      // The native input and its reference overlay must wrap and space text alike.
      "inset-scrollbar w-full resize-none bg-transparent text-composer [text-autospace:no-autospace]",
-@@ -2283,6 +2309,7 @@ export function ThreadComposer({
+@@ -2284,6 +2310,7 @@ export const ThreadComposer = memo(function ThreadComposer({
              ) : null}
              {!mobileInlineThread ? modelControl : null}
              {!usageInMeta ? usageControl : null}
@@ -778,7 +778,7 @@ index b4b7d6994..5829cae6b 100644
                <Tooltip>
                  <TooltipTrigger asChild>
 diff --git a/webui/src/components/thread/ThreadMessages.tsx b/webui/src/components/thread/ThreadMessages.tsx
-index 7df29f97a..ab11e73ca 100644
+index 216e09324..d48563c3a 100644
 --- a/webui/src/components/thread/ThreadMessages.tsx
 +++ b/webui/src/components/thread/ThreadMessages.tsx
 @@ -1,7 +1,7 @@
@@ -790,16 +790,16 @@ index 7df29f97a..ab11e73ca 100644
  import { FallbackResponseSources } from "@/components/ResponseSourceBadge";
  import { AgentActivityCluster } from "@/components/thread/AgentActivityCluster";
  import { sameHistoryRowIdentity, type HistoryRowIdentity, type HistoryRowSource } from "@/components/thread/history-row-identity";
-@@ -518,6 +518,7 @@ function MessageBlockMenu({
+@@ -551,6 +551,7 @@ function MessageBlockMenu({
    if (mobileActions) {
      return <div data-message-mobile-actions className={cn("mt-1 flex items-center", message.role === "user" ? "me-2 justify-end" : "-ms-2")}>
        <MessageCopyButton message={message} className="h-11 w-8 [&_svg]:h-4 [&_svg]:w-4" />
 +      <MessageSpeakButton message={message} className="h-11 w-8 [&_svg]:h-4 [&_svg]:w-4" />
-       <Dialog open={open} onOpenChange={onOpenChange}>
+       {!isTurnStreaming && <Dialog open={open} onOpenChange={onOpenChange}>
          <DialogTrigger asChild>
            <button type="button" data-message-block-menu-trigger aria-label={label}
 diff --git a/webui/src/components/thread/ThreadShell.tsx b/webui/src/components/thread/ThreadShell.tsx
-index 00180b944..ec90aa6ba 100644
+index fabc7068c..5c9b2dbd3 100644
 --- a/webui/src/components/thread/ThreadShell.tsx
 +++ b/webui/src/components/thread/ThreadShell.tsx
 @@ -20,6 +20,7 @@ import { ModelFallbackNotice } from "@/components/thread/ModelFallbackNotice";
@@ -807,20 +807,20 @@ index 00180b944..ec90aa6ba 100644
  import { useSandboxNotice } from "@/components/thread/useSandboxNotice";
  import { RecoveryNotice } from "@/components/thread/RecoveryNotice";
 +import { SpeechPlaybackProvider } from "@/components/thread/SpeechPlayback";
- import { SubagentTasksProvider } from "@/components/thread/SubagentTasks";
- import { SubagentTaskDock } from "@/components/thread/SubagentTaskDock";
- import { latestSubagentInputKey } from "@/lib/subagent-tasks";
-@@ -1606,6 +1607,9 @@ function ThreadShellContent({
-       windowReady={messagesReady && visibleWindow?.key === historyKey && (!initialHistoryLoading || visibleWindow.hasMessages)}
-       active={composerActive}
-       enabled={!temporary && !!session?.key.startsWith("websocket:") && webuiCapabilities.includes("webui.subagents.v1")}>
+ import {
+   SubagentTasksProvider,
+   type SubagentComposerSlotProps,
+@@ -1745,6 +1746,9 @@ function ThreadShellContent({
+       renderComposer={!temporary ? renderSubagentComposer : undefined}
+       enabled={!temporary && !!session?.key.startsWith("websocket:") && webuiCapabilities.includes("webui.subagents.v1")}
+     >
 +    <SpeechPlaybackProvider speech={settings?.speech} token={token}
 +      sessionKey={chatId ?? historyKey}
 +      messages={displayMessages}>
      <section ref={setSidebarHost} data-preview-open={sidebarOpen || undefined} data-temporary-readonly={temporaryReadOnly || undefined} className="thread-preview-layout relative flex min-h-0 flex-1 overflow-hidden">
-       <div ref={setConversationElement} className={cn(
+       <div ref={setConversationElement} data-active-thread={composerActive ? "" : undefined} className={cn(
          "thread-conversation relative flex min-w-0 flex-1 flex-col overflow-hidden",
-@@ -1782,6 +1786,7 @@ function ThreadShellContent({
+@@ -1941,6 +1945,7 @@ function ThreadShellContent({
          </ToastProvider>
        ) : null}
      </section>
@@ -829,7 +829,7 @@ index 00180b944..ec90aa6ba 100644
    );
  }
 diff --git a/webui/src/components/thread/message-actions.css b/webui/src/components/thread/message-actions.css
-index fe82a7b21..f51daf372 100644
+index 1544266f4..f2b58b95b 100644
 --- a/webui/src/components/thread/message-actions.css
 +++ b/webui/src/components/thread/message-actions.css
 @@ -53,6 +53,7 @@
@@ -872,10 +872,10 @@ index 000000000..912141edd
 +  return useContext(SpeechPlaybackContext);
 +}
 diff --git a/webui/src/i18n/locales/en/common.json b/webui/src/i18n/locales/en/common.json
-index 6ea209814..f87a3f415 100644
+index 668dd52fd..feb3737c9 100644
 --- a/webui/src/i18n/locales/en/common.json
 +++ b/webui/src/i18n/locales/en/common.json
-@@ -2015,6 +2015,8 @@
+@@ -2088,6 +2088,8 @@
          "edit": "Edit message"
        },
        "attachImage": "Attach files",
@@ -884,7 +884,7 @@ index 6ea209814..f87a3f415 100644
        "tools": {
          "voice": "Voice input"
        },
-@@ -2400,6 +2402,13 @@
+@@ -2474,6 +2476,13 @@
      },
      "copyReply": "Copy",
      "copiedReply": "Copied",
@@ -899,10 +899,10 @@ index 6ea209814..f87a3f415 100644
      "collapseUserMessage": "Show less",
      "fileEditDiffUnavailable": "Diff unavailable",
 diff --git a/webui/src/i18n/locales/es/common.json b/webui/src/i18n/locales/es/common.json
-index e9f05cdef..d055c8acc 100644
+index 27481a07b..657bbfb70 100644
 --- a/webui/src/i18n/locales/es/common.json
 +++ b/webui/src/i18n/locales/es/common.json
-@@ -2015,6 +2015,8 @@
+@@ -2088,6 +2088,8 @@
          "edit": "Editar mensaje"
        },
        "attachImage": "Adjuntar archivos",
@@ -911,7 +911,7 @@ index e9f05cdef..d055c8acc 100644
        "tools": {
          "voice": "Entrada de voz"
        },
-@@ -2150,6 +2152,13 @@
+@@ -2226,6 +2228,13 @@
      },
      "copyReply": "Copiar",
      "copiedReply": "Copiado",
@@ -926,10 +926,10 @@ index e9f05cdef..d055c8acc 100644
      "collapseUserMessage": "Mostrar menos",
      "fileEditDiffUnavailable": "Sin diferencias",
 diff --git a/webui/src/i18n/locales/fr/common.json b/webui/src/i18n/locales/fr/common.json
-index 55be6838f..9e5aa77eb 100644
+index fe93d2d47..f09126610 100644
 --- a/webui/src/i18n/locales/fr/common.json
 +++ b/webui/src/i18n/locales/fr/common.json
-@@ -2015,6 +2015,8 @@
+@@ -2088,6 +2088,8 @@
          "edit": "Modifier le message"
        },
        "attachImage": "Joindre des fichiers",
@@ -938,7 +938,7 @@ index 55be6838f..9e5aa77eb 100644
        "tools": {
          "voice": "Entrée vocale"
        },
-@@ -2150,6 +2152,13 @@
+@@ -2226,6 +2228,13 @@
      },
      "copyReply": "Copier",
      "copiedReply": "Copié",
@@ -953,10 +953,10 @@ index 55be6838f..9e5aa77eb 100644
      "collapseUserMessage": "Afficher moins",
      "fileEditDiffUnavailable": "Diff indisponible",
 diff --git a/webui/src/i18n/locales/he/common.json b/webui/src/i18n/locales/he/common.json
-index 4d95ab585..57635a05c 100644
+index 5325dcc16..0f8e3850b 100644
 --- a/webui/src/i18n/locales/he/common.json
 +++ b/webui/src/i18n/locales/he/common.json
-@@ -2016,6 +2016,8 @@
+@@ -2089,6 +2089,8 @@
          "edit": "עריכת הודעה"
        },
        "attachImage": "צירוף קבצים",
@@ -965,7 +965,7 @@ index 4d95ab585..57635a05c 100644
        "tools": {
          "voice": "קלט קולי"
        },
-@@ -2380,6 +2382,13 @@
+@@ -2454,6 +2456,13 @@
      },
      "copyReply": "העתקת תשובה",
      "copiedReply": "התשובה הועתקה",
@@ -980,10 +980,10 @@ index 4d95ab585..57635a05c 100644
      "collapseUserMessage": "כיווץ הודעה",
      "fileEditDiffUnavailable": "אין הבדל זמין",
 diff --git a/webui/src/i18n/locales/id/common.json b/webui/src/i18n/locales/id/common.json
-index 87630a2cd..279ddbf55 100644
+index 06166bbb2..8395ad1b7 100644
 --- a/webui/src/i18n/locales/id/common.json
 +++ b/webui/src/i18n/locales/id/common.json
-@@ -2015,6 +2015,8 @@
+@@ -2088,6 +2088,8 @@
          "edit": "Ubah pesan"
        },
        "attachImage": "Lampirkan file",
@@ -992,7 +992,7 @@ index 87630a2cd..279ddbf55 100644
        "tools": {
          "voice": "Input suara"
        },
-@@ -2150,6 +2152,13 @@
+@@ -2226,6 +2228,13 @@
      },
      "copyReply": "Salin",
      "copiedReply": "Disalin",
@@ -1007,10 +1007,10 @@ index 87630a2cd..279ddbf55 100644
      "collapseUserMessage": "Tampilkan lebih sedikit",
      "fileEditDiffUnavailable": "Diff tidak tersedia",
 diff --git a/webui/src/i18n/locales/ja/common.json b/webui/src/i18n/locales/ja/common.json
-index bc3aa070c..c3fac35f5 100644
+index 0b4a3d41c..5f98c35ca 100644
 --- a/webui/src/i18n/locales/ja/common.json
 +++ b/webui/src/i18n/locales/ja/common.json
-@@ -2015,6 +2015,8 @@
+@@ -2088,6 +2088,8 @@
          "edit": "メッセージを編集"
        },
        "attachImage": "ファイルを添付",
@@ -1019,7 +1019,7 @@ index bc3aa070c..c3fac35f5 100644
        "tools": {
          "voice": "音声入力"
        },
-@@ -2150,6 +2152,13 @@
+@@ -2226,6 +2228,13 @@
      },
      "copyReply": "コピー",
      "copiedReply": "コピー済み",
@@ -1034,10 +1034,10 @@ index bc3aa070c..c3fac35f5 100644
      "collapseUserMessage": "折りたたむ",
      "fileEditDiffUnavailable": "差分なし",
 diff --git a/webui/src/i18n/locales/ko/common.json b/webui/src/i18n/locales/ko/common.json
-index 8cdd42c68..ae7d21aff 100644
+index 290f41f94..af3a3f738 100644
 --- a/webui/src/i18n/locales/ko/common.json
 +++ b/webui/src/i18n/locales/ko/common.json
-@@ -2015,6 +2015,8 @@
+@@ -2088,6 +2088,8 @@
          "edit": "메시지 편집"
        },
        "attachImage": "파일 첨부",
@@ -1046,7 +1046,7 @@ index 8cdd42c68..ae7d21aff 100644
        "tools": {
          "voice": "음성 입력"
        },
-@@ -2150,6 +2152,13 @@
+@@ -2226,6 +2228,13 @@
      },
      "copyReply": "복사",
      "copiedReply": "복사됨",
@@ -1061,10 +1061,10 @@ index 8cdd42c68..ae7d21aff 100644
      "collapseUserMessage": "접기",
      "fileEditDiffUnavailable": "차이 없음",
 diff --git a/webui/src/i18n/locales/pt-BR/common.json b/webui/src/i18n/locales/pt-BR/common.json
-index 5fe6cae5f..643b4ab48 100644
+index 1cacfcf1e..a166ec57b 100644
 --- a/webui/src/i18n/locales/pt-BR/common.json
 +++ b/webui/src/i18n/locales/pt-BR/common.json
-@@ -2015,6 +2015,8 @@
+@@ -2088,6 +2088,8 @@
          "edit": "Editar mensagem"
        },
        "attachImage": "Anexar imagem",
@@ -1073,7 +1073,7 @@ index 5fe6cae5f..643b4ab48 100644
        "tools": {
          "voice": "Entrada de voz"
        },
-@@ -2375,6 +2377,13 @@
+@@ -2449,6 +2451,13 @@
      },
      "copyReply": "Copiar",
      "copiedReply": "Copiado",
@@ -1088,10 +1088,10 @@ index 5fe6cae5f..643b4ab48 100644
      "collapseUserMessage": "Mostrar menos",
      "fileEditDiffUnavailable": "Diff indisponível",
 diff --git a/webui/src/i18n/locales/ru/common.json b/webui/src/i18n/locales/ru/common.json
-index 89170dda1..8fe519cae 100644
+index d82ee2aa2..e7340fbb6 100644
 --- a/webui/src/i18n/locales/ru/common.json
 +++ b/webui/src/i18n/locales/ru/common.json
-@@ -2017,6 +2017,8 @@
+@@ -2090,6 +2090,8 @@
          "edit": "Изменить сообщение"
        },
        "attachImage": "Прикрепить файлы",
@@ -1100,7 +1100,7 @@ index 89170dda1..8fe519cae 100644
        "tools": {
          "voice": "Голосовой ввод"
        },
-@@ -2418,6 +2420,13 @@
+@@ -2492,6 +2494,13 @@
      },
      "copyReply": "Копировать",
      "copiedReply": "Скопировано",
@@ -1115,10 +1115,10 @@ index 89170dda1..8fe519cae 100644
      "collapseUserMessage": "Показать меньше",
      "fileEditDiffUnavailable": "Различия недоступны",
 diff --git a/webui/src/i18n/locales/vi/common.json b/webui/src/i18n/locales/vi/common.json
-index 7ec0ceb45..06c351dac 100644
+index a8af2f638..34a7d1e6e 100644
 --- a/webui/src/i18n/locales/vi/common.json
 +++ b/webui/src/i18n/locales/vi/common.json
-@@ -2015,6 +2015,8 @@
+@@ -2088,6 +2088,8 @@
          "edit": "Sửa tin nhắn"
        },
        "attachImage": "Đính kèm tệp",
@@ -1127,7 +1127,7 @@ index 7ec0ceb45..06c351dac 100644
        "tools": {
          "voice": "Nhập bằng giọng nói"
        },
-@@ -2150,6 +2152,13 @@
+@@ -2226,6 +2228,13 @@
      },
      "copyReply": "Sao chép",
      "copiedReply": "Đã sao chép",
@@ -1142,10 +1142,10 @@ index 7ec0ceb45..06c351dac 100644
      "collapseUserMessage": "Thu gọn",
      "fileEditDiffUnavailable": "Không có diff",
 diff --git a/webui/src/i18n/locales/zh-CN/common.json b/webui/src/i18n/locales/zh-CN/common.json
-index fef06fe44..8125f522c 100644
+index 8bf6e2623..bbe09f3c4 100644
 --- a/webui/src/i18n/locales/zh-CN/common.json
 +++ b/webui/src/i18n/locales/zh-CN/common.json
-@@ -2015,6 +2015,8 @@
+@@ -2088,6 +2088,8 @@
          "edit": "编辑消息"
        },
        "attachImage": "添加文件",
@@ -1154,7 +1154,7 @@ index fef06fe44..8125f522c 100644
        "tools": {
          "voice": "语音输入"
        },
-@@ -2400,6 +2402,13 @@
+@@ -2474,6 +2476,13 @@
      },
      "copyReply": "复制",
      "copiedReply": "已复制",
@@ -1169,10 +1169,10 @@ index fef06fe44..8125f522c 100644
      "collapseUserMessage": "收起",
      "fileEditDiffUnavailable": "暂无差异",
 diff --git a/webui/src/i18n/locales/zh-TW/common.json b/webui/src/i18n/locales/zh-TW/common.json
-index 9d4f6efd3..d02cfc73e 100644
+index b49ded722..d123eb307 100644
 --- a/webui/src/i18n/locales/zh-TW/common.json
 +++ b/webui/src/i18n/locales/zh-TW/common.json
-@@ -2015,6 +2015,8 @@
+@@ -2088,6 +2088,8 @@
          "edit": "編輯訊息"
        },
        "attachImage": "附加檔案",
@@ -1181,7 +1181,7 @@ index 9d4f6efd3..d02cfc73e 100644
        "tools": {
          "voice": "語音輸入"
        },
-@@ -2149,6 +2151,13 @@
+@@ -2222,6 +2224,13 @@
      },
      "copyReply": "複製",
      "copiedReply": "已複製",
@@ -1215,10 +1215,10 @@ index 000000000..b5efbc5ea
 @@ -0,0 +1 @@
 +<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M7.25 3.75L4.65 6.25H3.4C2.8 6.25 2.5 6.6 2.5 7.2V8.8C2.5 9.4 2.8 9.75 3.4 9.75H4.65L7.25 12.25Z"/><path d="M10.25 5.5C11.9 6.9 11.9 9.1 10.25 10.5" fill="none"/></svg>
 diff --git a/webui/src/lib/api.ts b/webui/src/lib/api.ts
-index 6bf0fba45..815873313 100644
+index ee005bf01..0f21de8f9 100644
 --- a/webui/src/lib/api.ts
 +++ b/webui/src/lib/api.ts
-@@ -1611,10 +1611,24 @@ export async function fetchSpeechPreview(
+@@ -1618,10 +1618,24 @@ export async function fetchSpeechPreview(
    if (params.voice) query.set("voice", params.voice);
    if (params.provider) query.set("provider", params.provider);
    if (params.model) query.set("model", params.model);
@@ -1246,10 +1246,10 @@ index 6bf0fba45..815873313 100644
    if (!res.ok) {
      const text = (await res.text()).trim();
 diff --git a/webui/src/lib/local-preferences.ts b/webui/src/lib/local-preferences.ts
-index e3862e6b1..8165c799e 100644
+index 701905c18..f8ee1a39b 100644
 --- a/webui/src/lib/local-preferences.ts
 +++ b/webui/src/lib/local-preferences.ts
-@@ -14,6 +14,8 @@ export interface LocalPreferences {
+@@ -16,6 +16,8 @@ export interface LocalPreferences {
    notificationReplyPreview: boolean;
    notificationSound: boolean;
    fileEditDisplayMode: FileEditDisplayMode;
@@ -1258,7 +1258,7 @@ index e3862e6b1..8165c799e 100644
  }
  
  export const LOCAL_PREFS_STORAGE_KEY = "nanobot-webui.settings-preferences";
-@@ -34,6 +36,7 @@ export const DEFAULT_LOCAL_PREFS: LocalPreferences = {
+@@ -37,6 +39,7 @@ export const DEFAULT_LOCAL_PREFS: LocalPreferences = {
    notificationReplyPreview: false,
    notificationSound: false,
    fileEditDisplayMode: "summary",
@@ -1266,7 +1266,7 @@ index e3862e6b1..8165c799e 100644
  };
  
  function normalizeFileEditDisplayMode(value: unknown): FileEditDisplayMode {
-@@ -60,6 +63,7 @@ export function readLocalPreferences(): LocalPreferences {
+@@ -68,6 +71,7 @@ export function readLocalPreferences(): LocalPreferences {
        notificationReplyPreview: parsed.notificationReplyPreview === true,
        notificationSound: parsed.notificationSound === true,
        fileEditDisplayMode: normalizeFileEditDisplayMode(parsed.fileEditDisplayMode),
@@ -1652,3 +1652,6 @@ index 000000000..04c385bed
 +    await waitFor(() => expect(screen.getByRole("button", { name: "Read aloud" })).toBeEnabled());
 +  });
 +});
+-- 
+2.55.0.windows.5
+

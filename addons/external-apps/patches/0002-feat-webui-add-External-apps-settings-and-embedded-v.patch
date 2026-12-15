@@ -1,0 +1,1908 @@
+From 89f46026c90ef6e9743d1174649468bbd774302f Mon Sep 17 00:00:00 2001
+From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 13:43:41 +0200
+Subject: [PATCH 2/2] feat(webui): add External apps settings and embedded
+ viewer panel
+
+---
+ webui/src/components/ExternalAppsPanel.tsx    | 179 ++++++++++++
+ .../src/components/settings/SettingsPage.tsx  |   9 +
+ .../components/settings/SettingsSidebar.tsx   |   2 +
+ webui/src/components/settings/contracts.ts    |   2 +-
+ .../settings/settings-search-index.ts         |  13 +
+ .../settings/system/ExternalAppsSettings.tsx  | 255 ++++++++++++++++
+ .../settings/useSettingsController.ts         |   1 +
+ webui/src/components/thread/ThreadHeader.tsx  |   6 +
+ webui/src/components/thread/ThreadShell.tsx   |  99 ++++++-
+ webui/src/i18n/locales/en/common.json         |  26 +-
+ webui/src/i18n/locales/es/common.json         |  26 +-
+ webui/src/i18n/locales/fr/common.json         |  26 +-
+ webui/src/i18n/locales/he/common.json         |  26 +-
+ webui/src/i18n/locales/id/common.json         |  26 +-
+ webui/src/i18n/locales/ja/common.json         |  26 +-
+ webui/src/i18n/locales/ko/common.json         |  26 +-
+ webui/src/i18n/locales/pt-BR/common.json      |  26 +-
+ webui/src/i18n/locales/ru/common.json         |  26 +-
+ webui/src/i18n/locales/vi/common.json         |  26 +-
+ webui/src/i18n/locales/zh-CN/common.json      |  26 +-
+ webui/src/i18n/locales/zh-TW/common.json      |  26 +-
+ webui/src/lib/api.ts                          |  14 +
+ webui/src/lib/external-apps.ts                |  50 ++++
+ webui/src/lib/types.ts                        |   8 +
+ webui/src/tests/external-apps.test.tsx        | 274 ++++++++++++++++++
+ webui/src/tests/thread-shell.test.tsx         |  67 +++++
+ 26 files changed, 1274 insertions(+), 17 deletions(-)
+ create mode 100644 webui/src/components/ExternalAppsPanel.tsx
+ create mode 100644 webui/src/components/settings/system/ExternalAppsSettings.tsx
+ create mode 100644 webui/src/lib/external-apps.ts
+ create mode 100644 webui/src/tests/external-apps.test.tsx
+
+diff --git a/webui/src/components/ExternalAppsPanel.tsx b/webui/src/components/ExternalAppsPanel.tsx
+new file mode 100644
+index 000000000..d242db0d6
+--- /dev/null
++++ b/webui/src/components/ExternalAppsPanel.tsx
+@@ -0,0 +1,179 @@
++import { useEffect, useId, useRef, useState, type PointerEvent, type Ref } from "react";
++import { useTranslation } from "react-i18next";
++import { SidebarPanel } from "@/components/ui/sidebar-panel";
++import { sidePanelSurfaceClassName } from "@/components/ui/floating-surface";
++import { ExternalLink, PanelRightClose, RefreshCw } from "@/icons";
++import { isEmbeddableAppUrl } from "@/lib/external-apps";
++import { cn } from "@/lib/utils";
++import type { ExternalAppConfig } from "@/lib/types";
++
++interface ExternalAppsPanelProps {
++  apps: readonly ExternalAppConfig[];
++  open: boolean;
++  width: number;
++  activeId: string | null;
++  onSelect: (id: string) => void;
++  onClose: () => void;
++  panelRef?: Ref<HTMLElement>;
++  onResizeStart: (event: PointerEvent<HTMLButtonElement>) => void;
++}
++
++const TOOLBAR_BUTTON =
++  "touch-target inline-flex size-8 shrink-0 items-center justify-center rounded-control text-muted-foreground transition-[color,transform] duration-150 hover:text-foreground motion-safe:active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
++
++/** Right-hand slot that embeds the configured external web apps. */
++export function ExternalAppsPanel({
++  apps,
++  open,
++  width,
++  activeId,
++  onSelect,
++  onClose,
++  panelRef,
++  onResizeStart,
++}: ExternalAppsPanelProps) {
++  const { t } = useTranslation();
++  const id = useId();
++  const tabButtons = useRef(new Map<string, HTMLButtonElement>());
++  const [reloadCount, setReloadCount] = useState(0);
++  const activeIndex = apps.findIndex((app) => app.id === activeId);
++  const resolvedIndex = activeIndex >= 0 ? activeIndex : 0;
++  const activeApp = apps[resolvedIndex] ?? null;
++  const safeUrl = activeApp && isEmbeddableAppUrl(activeApp.url) ? activeApp.url.trim() : null;
++
++  // The reload action must remount a fresh frame, not navigate the old one.
++  useEffect(() => { setReloadCount(0); }, [activeApp?.id]);
++
++  return (
++    <SidebarPanel
++      ref={panelRef}
++      aria-label={t("externalAppsPanel.title")}
++      data-testid="external-apps-panel"
++      width={width}
++      open={open}
++      contentClassName={sidePanelSurfaceClassName}
++      header={<>
++        {apps.length > 1 ? (
++          <div
++            role="tablist"
++            aria-label={t("externalAppsPanel.title")}
++            className="min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
++          >
++            <div className="flex w-max min-w-full items-center gap-1">
++              {apps.map((app, index) => {
++                const selected = app.id === activeApp?.id;
++                return (
++                  <button
++                    key={app.id}
++                    ref={(node) => {
++                      if (node) tabButtons.current.set(app.id, node);
++                      else tabButtons.current.delete(app.id);
++                    }}
++                    type="button"
++                    role="tab"
++                    id={`${id}-tab-${index}`}
++                    aria-selected={selected}
++                    aria-controls={`${id}-panel`}
++                    tabIndex={selected ? 0 : -1}
++                    title={app.url}
++                    onClick={() => onSelect(app.id)}
++                    onKeyDown={(event) => {
++                      let next: number;
++                      if (event.key === "ArrowRight") next = (index + 1) % apps.length;
++                      else if (event.key === "ArrowLeft") next = (index - 1 + apps.length) % apps.length;
++                      else if (event.key === "Home") next = 0;
++                      else if (event.key === "End") next = apps.length - 1;
++                      else return;
++                      event.preventDefault();
++                      onSelect(apps[next].id);
++                      tabButtons.current.get(apps[next].id)?.focus();
++                    }}
++                    className={cn(
++                      "touch-target flex h-8 shrink-0 items-center rounded-t-2xl px-3 text-[12.5px] font-medium leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
++                      selected ? "text-foreground" : "text-muted-foreground hover:bg-muted/50 hover:text-foreground",
++                    )}
++                  >
++                    <span className="truncate">{app.name}</span>
++                  </button>
++                );
++              })}
++            </div>
++          </div>
++        ) : (
++          <p className="min-w-0 flex-1 truncate px-1.5 text-[12.5px] font-medium leading-5 text-foreground">
++            {activeApp?.name}
++          </p>
++        )}
++        <button
++          type="button"
++          className={TOOLBAR_BUTTON}
++          onClick={() => setReloadCount((count) => count + 1)}
++          aria-label={t("externalAppsPanel.reload")}
++          title={t("externalAppsPanel.reload")}
++        >
++          <RefreshCw className="size-4" aria-hidden />
++        </button>
++        {safeUrl ? (
++          <a
++            className={TOOLBAR_BUTTON}
++            href={safeUrl}
++            target="_blank"
++            rel="noopener noreferrer"
++            aria-label={t("externalAppsPanel.openInNewTab")}
++            title={t("externalAppsPanel.openInNewTab")}
++          >
++            <ExternalLink className="size-4" aria-hidden />
++          </a>
++        ) : null}
++        <button
++          type="button"
++          className={TOOLBAR_BUTTON}
++          onClick={onClose}
++          aria-label={t("externalAppsPanel.close")}
++          title={t("externalAppsPanel.close")}
++        >
++          <PanelRightClose className="size-4" aria-hidden />
++        </button>
++      </>}
++    >
++      <button
++        type="button"
++        aria-label={t("filePreview.resize")}
++        onPointerDown={onResizeStart}
++        className="file-preview-resize group absolute inset-y-0 left-0 z-20 hidden w-2 cursor-col-resize touch-none justify-start focus-visible:outline-none"
++      >
++        <span
++          aria-hidden
++          className="h-full w-px bg-foreground/25 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
++        />
++      </button>
++      <div
++        role="tabpanel"
++        id={`${id}-panel`}
++        aria-labelledby={apps.length > 1 && activeApp ? `${id}-tab-${resolvedIndex}` : undefined}
++        className="relative flex min-h-0 flex-1 flex-col outline-none"
++      >
++        {activeApp && safeUrl ? (
++          <iframe
++            key={`${activeApp.id}:${reloadCount}`}
++            src={safeUrl}
++            title={activeApp.name}
++            referrerPolicy="no-referrer"
++            className="h-full w-full flex-1 border-0 bg-background"
++          />
++        ) : (
++          <div className="flex flex-1 items-center justify-center p-4">
++            <p className="max-w-[240px] text-center text-[12.5px] leading-5 text-muted-foreground">
++              {activeApp
++                ? t("externalAppsPanel.invalidUrl")
++                : t("settings.externalApps.empty")}
++            </p>
++          </div>
++        )}
++        <p className="shrink-0 px-3 pb-2 pt-1 text-[11px] leading-4 text-muted-foreground">
++          {t("externalAppsPanel.embedHint")}
++        </p>
++      </div>
++    </SidebarPanel>
++  );
++}
+diff --git a/webui/src/components/settings/SettingsPage.tsx b/webui/src/components/settings/SettingsPage.tsx
+index d1b8d8519..daa1ad44b 100644
+--- a/webui/src/components/settings/SettingsPage.tsx
++++ b/webui/src/components/settings/SettingsPage.tsx
+@@ -49,6 +49,7 @@ import {
+   RestartRequiredNotice,
+ } from "@/components/settings/shared/SettingsControls";
+ import { AppsCatalogPage } from "@/components/settings/system/AppsSettings";
++import { ExternalAppsSettings } from "@/components/settings/system/ExternalAppsSettings";
+ import {
+   AutomationEditDialog,
+   AutomationsSettings,
+@@ -633,6 +634,14 @@ export function SettingsPage({
+         return runtimeConfiguration("memory");
+       case "advanced":
+         return runtimeConfiguration("advanced");
++      case "externalApps":
++        return (
++          <ExternalAppsSettings
++            settings={settings}
++            client={client}
++            applyPayload={controller.applyPayload}
++          />
++        );
+       default:
+         return null;
+     }
+diff --git a/webui/src/components/settings/SettingsSidebar.tsx b/webui/src/components/settings/SettingsSidebar.tsx
+index 3d121c96d..f41d171a5 100644
+--- a/webui/src/components/settings/SettingsSidebar.tsx
++++ b/webui/src/components/settings/SettingsSidebar.tsx
+@@ -8,6 +8,7 @@ import {
+   Check,
+   ChevronDown,
+   ChevronLeft,
++  ExternalLink,
+   LogOut,
+   ModelsIcon,
+   OverviewIcon,
+@@ -51,6 +52,7 @@ const SETTINGS_NAV_ITEMS: Array<{ key: SettingsSectionKey; icon: IconComponent;
+   { key: "notifications", icon: Bell, fallback: "Notifications" },
+   { key: "models", icon: ModelsIcon, fallback: "Models" },
+   { key: "capabilities", icon: CapabilitiesIcon, fallback: "Capabilities" },
++  { key: "externalApps", icon: ExternalLink, fallback: "External apps" },
+   { key: "runtime", icon: SystemIcon, fallback: "System" },
+   { key: "advanced", icon: AdvancedIcon, fallback: "Advanced" },
+   { key: "about", icon: AboutIcon, fallback: "About" },
+diff --git a/webui/src/components/settings/contracts.ts b/webui/src/components/settings/contracts.ts
+index 522b6a3c9..3a95c57e2 100644
+--- a/webui/src/components/settings/contracts.ts
++++ b/webui/src/components/settings/contracts.ts
+@@ -4,7 +4,7 @@ export type SettingsExitGuard = (leave: () => void, options?: { promptRestart?:
+ 
+ export const SETTINGS_SECTION_KEYS = [
+   "overview", "usage", "about", "appearance", "notifications", "models", "capabilities", "image", "voice",
+-  "browser", "channels", "apps", "automations", "memory", "skills", "runtime", "advanced",
++  "browser", "channels", "apps", "automations", "memory", "skills", "runtime", "advanced", "externalApps",
+ ] as const;
+ export type SettingsSectionKey = typeof SETTINGS_SECTION_KEYS[number];
+ 
+diff --git a/webui/src/components/settings/settings-search-index.ts b/webui/src/components/settings/settings-search-index.ts
+index 6f4cdc83e..749b5dd06 100644
+--- a/webui/src/components/settings/settings-search-index.ts
++++ b/webui/src/components/settings/settings-search-index.ts
+@@ -146,6 +146,19 @@ const STATIC_SETTING_ENTRIES: readonly StaticSettingEntry[] = [
+     targetId: "",
+   },
+ 
++  // External apps
++  {
++    id: "externalApps:section",
++    section: "externalApps",
++    labelKey: "settings.nav.externalApps",
++    helpKeys: [
++      "settings.externalApps.help",
++      "settings.externalApps.addApp",
++    ],
++    targetId: "",
++    requiresSettings: true,
++  },
++
+   // Models & Providers
+   {
+     id: "models:presets",
+diff --git a/webui/src/components/settings/system/ExternalAppsSettings.tsx b/webui/src/components/settings/system/ExternalAppsSettings.tsx
+new file mode 100644
+index 000000000..868869520
+--- /dev/null
++++ b/webui/src/components/settings/system/ExternalAppsSettings.tsx
+@@ -0,0 +1,255 @@
++import { useState } from "react";
++import { useTranslation } from "react-i18next";
++import { Plus } from "@/icons";
++import { Button } from "@/components/ui/button";
++import { Input } from "@/components/ui/input";
++import { LoadingRing } from "@/components/ui/loading-ring";
++import { RemoveActionButton } from "@/components/settings/shared/RemoveActionButton";
++import {
++  SettingsGroup,
++  SettingsRow,
++  SettingsSectionTitle,
++} from "@/components/settings/shared/SettingsControls";
++import { useToastAttempt } from "@/hooks/useToastAttempt";
++import { updateExternalApps } from "@/lib/api";
++import type { ApplySettingsPayload } from "@/components/settings/contracts";
++import {
++  EXTERNAL_APP_MAX_COUNT,
++  externalAppNameError,
++  externalAppUrlError,
++  nextExternalAppId,
++} from "@/lib/external-apps";
++import type { NanobotClient } from "@/lib/nanobot-client";
++import type { ExternalAppConfig, SettingsPayload } from "@/lib/types";
++
++interface ExternalAppsSettingsProps {
++  settings: SettingsPayload;
++  client: NanobotClient;
++  applyPayload: ApplySettingsPayload;
++}
++
++interface AppDraft {
++  editingId: string | null;
++  name: string;
++  url: string;
++}
++
++const EMPTY_DRAFT: AppDraft = { editingId: null, name: "", url: "" };
++
++/** Settings section for the web apps embedded alongside the chat. */
++export function ExternalAppsSettings({ settings, client, applyPayload }: ExternalAppsSettingsProps) {
++  const { t } = useTranslation();
++  const apps = settings.external_apps ?? [];
++  const [draft, setDraft] = useState<AppDraft | null>(null);
++  const [fieldErrors, setFieldErrors] = useState<{ name?: string; url?: string }>({});
++  const [saving, setSaving] = useState(false);
++  const beginSave = useToastAttempt(client);
++
++  const startAdd = () => {
++    setFieldErrors({});
++    setDraft({ ...EMPTY_DRAFT });
++  };
++
++  const startEdit = (app: ExternalAppConfig) => {
++    setFieldErrors({});
++    setDraft({ editingId: app.id, name: app.name, url: app.url });
++  };
++
++  const showLimitNotice = () => {
++    const attempt = beginSave();
++    attempt.show?.({
++      tone: "error",
++      message: t("settings.externalApps.limitReached", {
++        defaultValue: "Up to 20 apps are supported.",
++      }),
++      dedupeKey: "settings:external-apps:limit",
++    });
++  };
++
++  const persist = async (nextApps: ExternalAppConfig[]) => {
++    const attempt = beginSave();
++    setSaving(true);
++    try {
++      const payload = await updateExternalApps(client, nextApps);
++      applyPayload(payload, { preserveAgentForm: true, preserveCapabilityForms: true });
++      setDraft(null);
++      setFieldErrors({});
++    } catch (err) {
++      attempt.show?.({
++        tone: "error",
++        message: (err as Error).message,
++        dedupeKey: "settings:external-apps:save",
++      });
++    } finally {
++      setSaving(false);
++    }
++  };
++
++  const submitDraft = () => {
++    if (!draft || saving) return;
++    const name = draft.name.trim();
++    const url = draft.url.trim();
++    const nameError = externalAppNameError(name);
++    const urlError = externalAppUrlError(url);
++    if (nameError || urlError) {
++      setFieldErrors({ name: nameError ?? undefined, url: urlError ?? undefined });
++      return;
++    }
++    setFieldErrors({});
++    let nextApps: ExternalAppConfig[];
++    if (draft.editingId) {
++      nextApps = apps.map((app) => (
++        app.id === draft.editingId ? { id: app.id, name, url } : app
++      ));
++    } else {
++      if (apps.length >= EXTERNAL_APP_MAX_COUNT) {
++        showLimitNotice();
++        return;
++      }
++      nextApps = [...apps, { id: nextExternalAppId(name, apps.map((app) => app.id)), name, url }];
++    }
++    void persist(nextApps);
++  };
++
++  const removeApp = (app: ExternalAppConfig) => {
++    if (saving) return;
++    void persist(apps.filter((item) => item.id !== app.id));
++  };
++
++  const nameErrorMessage = fieldErrors.name
++    ? fieldErrors.name === "required"
++      ? t("settings.externalApps.nameRequired", { defaultValue: "Enter a name." })
++      : t("settings.externalApps.nameTooLong", {
++        defaultValue: "Name must be at most 80 characters.",
++      })
++    : null;
++  const urlErrorMessage = fieldErrors.url
++    ? fieldErrors.url === "required"
++      ? t("settings.externalApps.urlRequired", { defaultValue: "Enter a URL." })
++      : t("settings.externalApps.urlInvalid", {
++        defaultValue: "Enter a valid http:// or https:// URL.",
++      })
++    : null;
++
++  return (
++    <section className="settings-stack">
++      <div className="settings-section-heading">
++        <SettingsSectionTitle>{t("settings.nav.externalApps")}</SettingsSectionTitle>
++      </div>
++      <p className="settings-list-inset text-[13px] leading-5 text-muted-foreground">
++        {t("settings.externalApps.help", {
++          defaultValue: "Pin up to 20 web apps here to open them next to your chat.",
++        })}
++      </p>
++      <SettingsGroup>
++        {apps.length === 0 && !draft ? (
++          <SettingsRow title={t("settings.externalApps.empty", { defaultValue: "No external apps yet." })} />
++        ) : null}
++        {apps.map((app) => (
++          <SettingsRow
++            key={app.id}
++            title={app.name}
++          >
++            <span className="max-w-64 truncate text-[12px] text-muted-foreground" title={app.url}>
++              {app.url}
++            </span>
++            <Button
++              type="button"
++              size="sm"
++              variant="ghost"
++              onClick={() => startEdit(app)}
++              disabled={saving}
++              className="rounded-full text-muted-foreground hover:text-foreground"
++            >
++              {t("settings.actions.edit", { defaultValue: "Edit" })}
++            </Button>
++            <RemoveActionButton
++              aria-label={t("settings.externalApps.delete", {
++                defaultValue: "Delete {{name}}",
++                name: app.name,
++              })}
++              disabled={saving}
++              onClick={() => removeApp(app)}
++            >
++              {t("settings.actions.delete", { defaultValue: "Delete" })}
++            </RemoveActionButton>
++          </SettingsRow>
++        ))}
++      </SettingsGroup>
++      {draft ? (
++        <form
++          className="settings-group flex flex-col gap-2.5 rounded-panel border border-border/45 p-4"
++          onSubmit={(event) => {
++            event.preventDefault();
++            submitDraft();
++          }}
++          noValidate
++        >
++          <div className="flex flex-col gap-1.5">
++            <label className="text-[12.5px] font-medium text-foreground" htmlFor="external-app-name">
++              {t("settings.externalApps.name", { defaultValue: "Name" })}
++            </label>
++            <Input
++              id="external-app-name"
++              value={draft.name}
++              onChange={(event) => setDraft({ ...draft, name: event.target.value })}
++              placeholder={t("settings.externalApps.namePlaceholder", { defaultValue: "App name" })}
++              disabled={saving}
++              autoComplete="off"
++              maxLength={120}
++              aria-invalid={Boolean(nameErrorMessage) || undefined}
++            />
++            {nameErrorMessage ? (
++              <p role="alert" className="text-[12px] leading-4 text-destructive">{nameErrorMessage}</p>
++            ) : null}
++          </div>
++          <div className="flex flex-col gap-1.5">
++            <label className="text-[12.5px] font-medium text-foreground" htmlFor="external-app-url">
++              {t("settings.externalApps.url", { defaultValue: "URL" })}
++            </label>
++            <Input
++              id="external-app-url"
++              value={draft.url}
++              onChange={(event) => setDraft({ ...draft, url: event.target.value })}
++              placeholder={t("settings.externalApps.urlPlaceholder", { defaultValue: "https://example.com" })}
++              disabled={saving}
++              autoComplete="off"
++              inputMode="url"
++              aria-invalid={Boolean(urlErrorMessage) || undefined}
++            />
++            {urlErrorMessage ? (
++              <p role="alert" className="text-[12px] leading-4 text-destructive">{urlErrorMessage}</p>
++            ) : null}
++          </div>
++          <div className="flex items-center gap-2">
++            <Button type="submit" disabled={saving} className="rounded-full">
++              {saving ? <LoadingRing className="mr-1.5 h-4 w-4" /> : null}
++              {draft.editingId
++                ? saving
++                  ? t("settings.actions.saving", { defaultValue: "Saving..." })
++                  : t("settings.actions.save", { defaultValue: "Save" })
++                : t("settings.externalApps.addApp", { defaultValue: "Add app" })}
++            </Button>
++            <Button
++              type="button"
++              variant="ghost"
++              disabled={saving}
++              onClick={() => {
++                setDraft(null);
++                setFieldErrors({});
++              }}
++              className="rounded-full"
++            >
++              {t("settings.actions.cancel", { defaultValue: "Cancel" })}
++            </Button>
++          </div>
++        </form>
++      ) : (
++        <Button type="button" size="sm" variant="outline" onClick={startAdd} className="w-fit rounded-full">
++          <Plus className="mr-1.5 h-3.5 w-3.5" aria-hidden />
++          {t("settings.externalApps.addApp", { defaultValue: "Add app" })}
++        </Button>
++      )}
++    </section>
++  );
++}
+diff --git a/webui/src/components/settings/useSettingsController.ts b/webui/src/components/settings/useSettingsController.ts
+index 4085ac093..a8764f4d7 100644
+--- a/webui/src/components/settings/useSettingsController.ts
++++ b/webui/src/components/settings/useSettingsController.ts
+@@ -378,6 +378,7 @@ export function useSettingsController({
+       featureCatalog.some((feature) => feature.name === "olostep" && feature.installed)));
+ 
+   return {
++    applyPayload,
+     modelState,
+     modelActions,
+     capabilityState,
+diff --git a/webui/src/components/thread/ThreadHeader.tsx b/webui/src/components/thread/ThreadHeader.tsx
+index fc3b10d6c..6c2d77eaf 100644
+--- a/webui/src/components/thread/ThreadHeader.tsx
++++ b/webui/src/components/thread/ThreadHeader.tsx
+@@ -19,6 +19,7 @@ export interface ThreadHeaderActionsProps {
+   actions?: ReactNode;
+   promptNavigatorAction?: ReactNode;
+   sessionInfoAction?: ReactNode;
++  externalAppsAction?: ReactNode;
+   temporaryChatEnabled?: boolean;
+   temporaryChatDisabled?: boolean;
+   onTemporaryChatEnabledChange?: (enabled: boolean) => void;
+@@ -28,6 +29,7 @@ export function ThreadHeaderActions({
+   actions,
+   promptNavigatorAction,
+   sessionInfoAction,
++  externalAppsAction,
+   temporaryChatEnabled = false,
+   temporaryChatDisabled = false,
+   onTemporaryChatEnabledChange,
+@@ -38,6 +40,7 @@ export function ThreadHeaderActions({
+     <>
+       {sessionInfoAction}
+       {promptNavigatorAction}
++      {externalAppsAction}
+       {actions}
+       {onTemporaryChatEnabledChange ? (
+         <HoverHint content={t("temporaryChat.title")} side="bottom">
+@@ -83,6 +86,7 @@ interface ThreadHeaderProps extends ThreadHeaderActionsProps {
+   hideTitle?: boolean;
+   minimal?: boolean;
+   goal?: ReactNode;
++  externalAppsAction?: ReactNode;
+ }
+ 
+ export function ThreadHeader({
+@@ -100,6 +104,7 @@ export function ThreadHeader({
+   minimal = false,
+   promptNavigatorAction,
+   sessionInfoAction,
++  externalAppsAction,
+   goal,
+   temporaryChatEnabled = false,
+   temporaryChatDisabled = false,
+@@ -163,6 +168,7 @@ export function ThreadHeader({
+         <ThreadHeaderActions
+           sessionInfoAction={sessionInfoAction}
+           promptNavigatorAction={promptNavigatorAction}
++          externalAppsAction={externalAppsAction}
+           actions={actions}
+           temporaryChatEnabled={temporaryChatEnabled}
+           temporaryChatDisabled={temporaryChatDisabled}
+diff --git a/webui/src/components/thread/ThreadShell.tsx b/webui/src/components/thread/ThreadShell.tsx
+index fabc7068c..23a41007c 100644
+--- a/webui/src/components/thread/ThreadShell.tsx
++++ b/webui/src/components/thread/ThreadShell.tsx
+@@ -10,6 +10,10 @@ import { FilePreviewAvailabilityProvider } from "@/components/FilePreviewAvailab
+ import { LinkPreviewProvider } from "@/components/LinkPreview";
+ import { FilePreviewPanel } from "@/components/FilePreviewPanel";
+ import { PreviewPane } from "@/components/PreviewPane";
++import { ExternalAppsPanel } from "@/components/ExternalAppsPanel";
++import { ExternalLink } from "@/icons";
++import { Button } from "@/components/ui/button";
++import { HoverHint } from "@/components/ui/tooltip";
+ import { FileActionsProvider } from "@/components/FileActions";
+ import { createFilePreviewResource } from "@/lib/file-preview-resource";
+ import { SessionHandleLabel } from "@/components/SessionHandleLabel";
+@@ -78,6 +82,7 @@ import {
+ import { McpCatalogContext, useMcpPresetCatalog } from "@/hooks/useMcpPresetCatalog";
+ import { installedMcpPresetsFromPayload } from "@/lib/mcp-preset-events";
+ import { getToolsCatalog } from "@/lib/tools-catalog-cache";
++import { externalAppsFromSettings } from "@/lib/external-apps";
+ import type { StreamError } from "@/lib/nanobot-client";
+ import { isLocalAttachment } from "../../../../packages/client-events/attachments";
+ import type {
+@@ -518,6 +523,10 @@ function ThreadShellContent({
+     useFilePreviewState(previewSessionKey, filePreviewStore);
+   const [contextSidebarOpen, setContextSidebarOpen] = useState(false);
+   const [subagentSidebarOpen, setSubagentSidebarOpen] = useState(false);
++  const [externalAppsOpen, setExternalAppsOpen] = useState(false);
++  const [externalAppId, setExternalAppId] = useState<string | null>(null);
++  const [externalAppsStoredWidth, setExternalAppsStoredWidth] = useState(544);
++  const configuredApps = useMemo(() => externalAppsFromSettings(settings?.external_apps), [settings]);
+   const [subagentDismissToken, setSubagentDismissToken] = useState(0);
+   useLayoutEffect(() => {
+     if (multiplePanes || !previewSessionKey) setContextSidebarOpen(false);
+@@ -530,7 +539,12 @@ function ThreadShellContent({
+   const visiblePreview = filePreviewClosing ? closingPreview.state : previewState;
+   const activePreview = (contextSidebarOpen || subagentSidebarOpen) ? undefined : visiblePreview.tabs.find((tab) => tab.id === visiblePreview.activeId);
+   const previewOpen = Boolean(activePreview);
+-  const sidebarOpen = previewOpen || contextSidebarOpen || subagentSidebarOpen;
++  const externalAppsVisible = externalAppsOpen
++    && configuredApps.length > 0
++    && !previewOpen
++    && !contextSidebarOpen
++    && !subagentSidebarOpen;
++  const sidebarOpen = previewOpen || contextSidebarOpen || subagentSidebarOpen || externalAppsVisible;
+   const [localComposerHost, setLocalComposerHost] = useState<HTMLDivElement | null>(null);
+   const [composerMount] = useState(() => document.createElement("div"));
+   const inlineComposer = composerPortalTarget === undefined || (!multiplePanes && sidebarOpen && composerActive);
+@@ -571,6 +585,14 @@ function ThreadShellContent({
+   const { width: filePreviewWidth, panelRef: previewPanelRef, startResize: handleFilePreviewResizeStart, cancelResize: cancelPreviewResize } = useFilePreviewResize(
+     shellRef, previewOpen, previewState.width, setFilePreviewWidth,
+   );
++  const {
++    width: externalAppsPanelWidth,
++    panelRef: externalAppsPanelRef,
++    startResize: handleExternalAppsResizeStart,
++    cancelResize: cancelExternalAppsResize,
++  } = useFilePreviewResize(
++    shellRef, externalAppsVisible, externalAppsStoredWidth, setExternalAppsStoredWidth,
++  );
+   const [conversationElement, setConversationElement] = useState<HTMLDivElement | null>(null);
+   const [composerSurface, setComposerSurface] = useState<HTMLDivElement | null>(null);
+   const alignSidebar = useCallback(() => {
+@@ -1371,26 +1393,66 @@ function ThreadShellContent({
+     setContextSidebarOpen(false);
+     setSubagentSidebarOpen(false);
+     setSubagentDismissToken((token) => token + 1);
++    cancelExternalAppsResize();
++    setExternalAppsOpen(false);
+     cancelPreviewClose();
+     openFile(path);
+-  }, [cancelPreviewClose, openFile]);
++  }, [cancelExternalAppsResize, cancelPreviewClose, openFile]);
++
++  const closeExternalApps = useCallback(() => {
++    cancelExternalAppsResize();
++    setExternalAppsOpen(false);
++  }, [cancelExternalAppsResize]);
++
++  const openExternalApps = useCallback(() => {
++    setContextSidebarOpen(false);
++    setSubagentSidebarOpen(false);
++    setSubagentDismissToken((token) => token + 1);
++    setExternalAppId((current) => (
++      current && configuredApps.some((app) => app.id === current)
++        ? current
++        : configuredApps[0]?.id ?? null
++    ));
++    setExternalAppsOpen(true);
++  }, [configuredApps]);
++
++  const toggleExternalApps = useCallback(() => {
++    if (externalAppsVisible) {
++      closeExternalApps();
++      return;
++    }
++    handleCloseFilePreview();
++    openExternalApps();
++  }, [closeExternalApps, externalAppsVisible, handleCloseFilePreview, openExternalApps]);
++
++  useEffect(() => {
++    if (configuredApps.length === 0) {
++      cancelExternalAppsResize();
++      setExternalAppsOpen(false);
++      setExternalAppId(null);
++    }
++  }, [cancelExternalAppsResize, configuredApps.length]);
+ 
+   const handleContextSidebarOpenChange = useCallback((open: boolean) => {
+     if (open) {
+       cancelPreviewClose(); closePreview();
++      cancelExternalAppsResize();
++      setExternalAppsOpen(false);
+       setSubagentSidebarOpen(false);
+       setSubagentDismissToken((token) => token + 1);
+     }
+     setContextSidebarOpen(open);
+-  }, [cancelPreviewClose, closePreview]);
++  }, [cancelExternalAppsResize, cancelPreviewClose, closePreview]);
+ 
+   const handleSubagentSidebarOpenChange = useCallback((open: boolean) => {
+     if (open) {
+       setContextSidebarOpen(false);
++      cancelExternalAppsResize();
++      setExternalAppsOpen(false);
+       cancelPreviewClose(); closePreview();
+     }
+     setSubagentSidebarOpen(open);
+-  }, [cancelPreviewClose, closePreview]);
++  }, [cancelExternalAppsResize, cancelPreviewClose, closePreview]);
+ 
+   const handleClosePreviewTab = useCallback((id: string) => {
+     if (previewState.tabs.length === 1) handleCloseFilePreview();
+@@ -1677,6 +1739,21 @@ function ThreadShellContent({
+       onJumpToPrompt={(promptId) => viewportRef.current?.jumpToUserPrompt(promptId)}
+     />
+   ) : undefined;
++  const externalAppsAction = configuredApps.length > 0 ? (
++    <HoverHint content={t("externalAppsPanel.title")} side="bottom">
++      <Button
++        type="button"
++        variant="ghost"
++        size="icon"
++        aria-label={t("externalAppsPanel.title")}
++        aria-pressed={externalAppsVisible}
++        onClick={toggleExternalApps}
++        className="host-no-drag h-8 w-8 shrink-0 rounded-control text-muted-foreground hover:text-foreground"
++      >
++        <ExternalLink className="h-4 w-4" aria-hidden />
++      </Button>
++    </HoverHint>
++  ) : undefined;
+ 
+   const actionsPortaled = actionsPortalTarget !== undefined;
+   const goalPortaled = goalPortalTarget !== undefined;
+@@ -1684,6 +1761,7 @@ function ThreadShellContent({
+     <ThreadHeaderActions
+       sessionInfoAction={sessionInfoAction}
+       promptNavigatorAction={promptNavigatorAction}
++      externalAppsAction={externalAppsAction}
+       actions={headerActions}
+       temporaryChatEnabled={temporaryChatEnabled}
+       temporaryChatDisabled={booting || turnActive}
+@@ -1709,6 +1787,7 @@ function ThreadShellContent({
+       minimal={!session && !loading}
+       promptNavigatorAction={actionsPortaled ? undefined : promptNavigatorAction}
+       sessionInfoAction={actionsPortaled ? undefined : sessionInfoAction}
++      externalAppsAction={actionsPortaled ? undefined : externalAppsAction}
+       temporaryChatEnabled={temporaryChatEnabled}
+       temporaryChatDisabled={booting || turnActive}
+       onTemporaryChatEnabledChange={
+@@ -1940,6 +2019,18 @@ function ThreadShellContent({
+         </FileActionsProvider>
+         </ToastProvider>
+       ) : null}
++      {configuredApps.length > 0 ? (
++        <ExternalAppsPanel
++          apps={configuredApps}
++          open={externalAppsVisible}
++          width={externalAppsPanelWidth}
++          activeId={externalAppId}
++          onSelect={setExternalAppId}
++          onClose={closeExternalApps}
++          panelRef={externalAppsPanelRef}
++          onResizeStart={handleExternalAppsResizeStart}
++        />
++      ) : null}
+     </section>
+     </SubagentTasksProvider>
+   );
+diff --git a/webui/src/i18n/locales/en/common.json b/webui/src/i18n/locales/en/common.json
+index 149b5ae2a..2b5f91816 100644
+--- a/webui/src/i18n/locales/en/common.json
++++ b/webui/src/i18n/locales/en/common.json
+@@ -326,6 +326,14 @@
+     "closeTab": "Close {{name}}",
+     "closeAll": "Close preview pane"
+   },
++  "externalAppsPanel": {
++    "title": "External apps",
++    "reload": "Reload",
++    "openInNewTab": "Open in new tab",
++    "close": "Close external apps",
++    "embedHint": "If an app stays blank, its site blocks embedding. Use Open in new tab.",
++    "invalidUrl": "This app's URL is not an http(s) link and cannot be embedded."
++  },
+   "starPrompt": {
+     "footerAction": "Star nanobot on GitHub",
+     "title": "Glad we could help.",
+@@ -783,7 +791,8 @@
+       "apps": "Apps",
+       "automations": "Automations",
+       "skills": "Skills",
+-      "memory": "Memory"
++      "memory": "Memory",
++      "externalApps": "External apps"
+     },
+     "sections": {
+       "interface": "Interface",
+@@ -1402,6 +1411,21 @@
+       "noMatchingPluginSkills": "No skills match this search",
+       "viewAllSkills": "View all"
+     },
++    "externalApps": {
++      "help": "Pin up to 20 web apps here to open them next to your chat.",
++      "empty": "No external apps yet.",
++      "addApp": "Add app",
++      "name": "Name",
++      "namePlaceholder": "App name",
++      "url": "URL",
++      "urlPlaceholder": "https://example.com",
++      "nameRequired": "Enter a name.",
++      "nameTooLong": "Name must be at most 80 characters.",
++      "urlRequired": "Enter a URL.",
++      "urlInvalid": "Enter a valid http:// or https:// URL.",
++      "delete": "Delete {{name}}",
++      "limitReached": "Up to 20 apps are supported."
++    },
+     "channels": {
+       "loading": "Loading channels",
+       "empty": "No channels match this filter",
+diff --git a/webui/src/i18n/locales/es/common.json b/webui/src/i18n/locales/es/common.json
+index 35f0c3030..8d8ebd8b5 100644
+--- a/webui/src/i18n/locales/es/common.json
++++ b/webui/src/i18n/locales/es/common.json
+@@ -326,6 +326,14 @@
+     "closeTab": "Cerrar {{name}}",
+     "closeAll": "Cerrar panel de vista previa"
+   },
++  "externalAppsPanel": {
++    "title": "External apps",
++    "reload": "Reload",
++    "openInNewTab": "Open in new tab",
++    "close": "Close external apps",
++    "embedHint": "If an app stays blank, its site blocks embedding. Use Open in new tab.",
++    "invalidUrl": "This app's URL is not an http(s) link and cannot be embedded."
++  },
+   "starPrompt": {
+     "footerAction": "Dale una estrella a nanobot",
+     "title": "Nos alegra poder ayudarte.",
+@@ -783,7 +791,8 @@
+       "mcp": "MCP",
+       "apps": "Aplicaciones",
+       "automations": "Automatizaciones",
+-      "skills": "Habilidades"
++      "skills": "Habilidades",
++      "externalApps": "External apps"
+     },
+     "sections": {
+       "interface": "Interfaz",
+@@ -1402,6 +1411,21 @@
+       "noMatchingPluginSkills": "No hay habilidades coincidentes",
+       "viewAllSkills": "Ver todos"
+     },
++    "externalApps": {
++      "help": "Pin up to 20 web apps here to open them next to your chat.",
++      "empty": "No external apps yet.",
++      "addApp": "Add app",
++      "name": "Name",
++      "namePlaceholder": "App name",
++      "url": "URL",
++      "urlPlaceholder": "https://example.com",
++      "nameRequired": "Enter a name.",
++      "nameTooLong": "Name must be at most 80 characters.",
++      "urlRequired": "Enter a URL.",
++      "urlInvalid": "Enter a valid http:// or https:// URL.",
++      "delete": "Delete {{name}}",
++      "limitReached": "Up to 20 apps are supported."
++    },
+     "channels": {
+       "help": "Ayuda",
+       "loading": "Cargando canales",
+diff --git a/webui/src/i18n/locales/fr/common.json b/webui/src/i18n/locales/fr/common.json
+index db1cd3702..1c057e96f 100644
+--- a/webui/src/i18n/locales/fr/common.json
++++ b/webui/src/i18n/locales/fr/common.json
+@@ -326,6 +326,14 @@
+     "closeTab": "Fermer {{name}}",
+     "closeAll": "Fermer le panneau d’aperçu"
+   },
++  "externalAppsPanel": {
++    "title": "External apps",
++    "reload": "Reload",
++    "openInNewTab": "Open in new tab",
++    "close": "Close external apps",
++    "embedHint": "If an app stays blank, its site blocks embedding. Use Open in new tab.",
++    "invalidUrl": "This app's URL is not an http(s) link and cannot be embedded."
++  },
+   "starPrompt": {
+     "footerAction": "Ajouter une étoile à nanobot",
+     "title": "Ravis de vous aider.",
+@@ -783,7 +791,8 @@
+       "mcp": "MCP",
+       "apps": "Applications",
+       "automations": "Automatisations",
+-      "skills": "Compétences"
++      "skills": "Compétences",
++      "externalApps": "External apps"
+     },
+     "sections": {
+       "interface": "Interface utilisateur",
+@@ -1402,6 +1411,21 @@
+       "noMatchingPluginSkills": "Aucune compétence correspondante",
+       "viewAllSkills": "Tout afficher"
+     },
++    "externalApps": {
++      "help": "Pin up to 20 web apps here to open them next to your chat.",
++      "empty": "No external apps yet.",
++      "addApp": "Add app",
++      "name": "Name",
++      "namePlaceholder": "App name",
++      "url": "URL",
++      "urlPlaceholder": "https://example.com",
++      "nameRequired": "Enter a name.",
++      "nameTooLong": "Name must be at most 80 characters.",
++      "urlRequired": "Enter a URL.",
++      "urlInvalid": "Enter a valid http:// or https:// URL.",
++      "delete": "Delete {{name}}",
++      "limitReached": "Up to 20 apps are supported."
++    },
+     "channels": {
+       "help": "Aide",
+       "loading": "Chargement des canaux",
+diff --git a/webui/src/i18n/locales/he/common.json b/webui/src/i18n/locales/he/common.json
+index 9b4c48523..fd184cdd6 100644
+--- a/webui/src/i18n/locales/he/common.json
++++ b/webui/src/i18n/locales/he/common.json
+@@ -326,6 +326,14 @@
+     "closeTab": "סגירת {{name}}",
+     "closeAll": "סגירת חלונית התצוגה המקדימה"
+   },
++  "externalAppsPanel": {
++    "title": "External apps",
++    "reload": "Reload",
++    "openInNewTab": "Open in new tab",
++    "close": "Close external apps",
++    "embedHint": "If an app stays blank, its site blocks embedding. Use Open in new tab.",
++    "invalidUrl": "This app's URL is not an http(s) link and cannot be embedded."
++  },
+   "starPrompt": {
+     "footerAction": "מתן כוכב ל־nanobot ב־GitHub",
+     "title": "שמחים לעזור",
+@@ -783,7 +791,8 @@
+       "apps": "יישומים",
+       "automations": "אוטומציות",
+       "skills": "מיומנויות",
+-      "memory": "זיכרון"
++      "memory": "זיכרון",
++      "externalApps": "External apps"
+     },
+     "sections": {
+       "interface": "ממשק",
+@@ -1402,6 +1411,21 @@
+       "noMatchingPluginSkills": "אין מיומנויות שתואמות לחיפוש זה",
+       "viewAllSkills": "הצגת הכול"
+     },
++    "externalApps": {
++      "help": "Pin up to 20 web apps here to open them next to your chat.",
++      "empty": "No external apps yet.",
++      "addApp": "Add app",
++      "name": "Name",
++      "namePlaceholder": "App name",
++      "url": "URL",
++      "urlPlaceholder": "https://example.com",
++      "nameRequired": "Enter a name.",
++      "nameTooLong": "Name must be at most 80 characters.",
++      "urlRequired": "Enter a URL.",
++      "urlInvalid": "Enter a valid http:// or https:// URL.",
++      "delete": "Delete {{name}}",
++      "limitReached": "Up to 20 apps are supported."
++    },
+     "channels": {
+       "loading": "טוען ערוצים",
+       "empty": "אין ערוצים שתואמים למסנן זה",
+diff --git a/webui/src/i18n/locales/id/common.json b/webui/src/i18n/locales/id/common.json
+index 8c4c46a5f..2fbd7c06e 100644
+--- a/webui/src/i18n/locales/id/common.json
++++ b/webui/src/i18n/locales/id/common.json
+@@ -326,6 +326,14 @@
+     "closeTab": "Tutup {{name}}",
+     "closeAll": "Tutup panel pratinjau"
+   },
++  "externalAppsPanel": {
++    "title": "External apps",
++    "reload": "Reload",
++    "openInNewTab": "Open in new tab",
++    "close": "Close external apps",
++    "embedHint": "If an app stays blank, its site blocks embedding. Use Open in new tab.",
++    "invalidUrl": "This app's URL is not an http(s) link and cannot be embedded."
++  },
+   "starPrompt": {
+     "footerAction": "Beri bintang untuk nanobot",
+     "title": "Senang bisa membantu.",
+@@ -783,7 +791,8 @@
+       "mcp": "MCP",
+       "apps": "Aplikasi",
+       "automations": "Otomasi",
+-      "skills": "Keterampilan"
++      "skills": "Keterampilan",
++      "externalApps": "External apps"
+     },
+     "sections": {
+       "interface": "Antarmuka",
+@@ -1402,6 +1411,21 @@
+       "noMatchingPluginSkills": "Tidak ada keterampilan yang cocok",
+       "viewAllSkills": "Lihat semua"
+     },
++    "externalApps": {
++      "help": "Pin up to 20 web apps here to open them next to your chat.",
++      "empty": "No external apps yet.",
++      "addApp": "Add app",
++      "name": "Name",
++      "namePlaceholder": "App name",
++      "url": "URL",
++      "urlPlaceholder": "https://example.com",
++      "nameRequired": "Enter a name.",
++      "nameTooLong": "Name must be at most 80 characters.",
++      "urlRequired": "Enter a URL.",
++      "urlInvalid": "Enter a valid http:// or https:// URL.",
++      "delete": "Delete {{name}}",
++      "limitReached": "Up to 20 apps are supported."
++    },
+     "channels": {
+       "help": "Bantuan",
+       "loading": "Memuat kanal",
+diff --git a/webui/src/i18n/locales/ja/common.json b/webui/src/i18n/locales/ja/common.json
+index 60d0bc814..cad5a94ad 100644
+--- a/webui/src/i18n/locales/ja/common.json
++++ b/webui/src/i18n/locales/ja/common.json
+@@ -326,6 +326,14 @@
+     "closeTab": "{{name}} を閉じる",
+     "closeAll": "プレビューパネルを閉じる"
+   },
++  "externalAppsPanel": {
++    "title": "External apps",
++    "reload": "Reload",
++    "openInNewTab": "Open in new tab",
++    "close": "Close external apps",
++    "embedHint": "If an app stays blank, its site blocks embedding. Use Open in new tab.",
++    "invalidUrl": "This app's URL is not an http(s) link and cannot be embedded."
++  },
+   "starPrompt": {
+     "footerAction": "nanobot にスターを付ける",
+     "title": "お役に立てて、うれしいです。",
+@@ -783,7 +791,8 @@
+       "mcp": "MCP",
+       "apps": "アプリ",
+       "automations": "自動タスク",
+-      "skills": "スキル"
++      "skills": "スキル",
++      "externalApps": "External apps"
+     },
+     "sections": {
+       "interface": "インターフェース",
+@@ -1402,6 +1411,21 @@
+       "noMatchingPluginSkills": "一致するスキルはありません",
+       "viewAllSkills": "すべて表示"
+     },
++    "externalApps": {
++      "help": "Pin up to 20 web apps here to open them next to your chat.",
++      "empty": "No external apps yet.",
++      "addApp": "Add app",
++      "name": "Name",
++      "namePlaceholder": "App name",
++      "url": "URL",
++      "urlPlaceholder": "https://example.com",
++      "nameRequired": "Enter a name.",
++      "nameTooLong": "Name must be at most 80 characters.",
++      "urlRequired": "Enter a URL.",
++      "urlInvalid": "Enter a valid http:// or https:// URL.",
++      "delete": "Delete {{name}}",
++      "limitReached": "Up to 20 apps are supported."
++    },
+     "channels": {
+       "help": "ヘルプ",
+       "loading": "チャンネルを読み込み中",
+diff --git a/webui/src/i18n/locales/ko/common.json b/webui/src/i18n/locales/ko/common.json
+index c8a9f964b..3e2837dc6 100644
+--- a/webui/src/i18n/locales/ko/common.json
++++ b/webui/src/i18n/locales/ko/common.json
+@@ -326,6 +326,14 @@
+     "closeTab": "{{name}} 닫기",
+     "closeAll": "미리보기 패널 닫기"
+   },
++  "externalAppsPanel": {
++    "title": "External apps",
++    "reload": "Reload",
++    "openInNewTab": "Open in new tab",
++    "close": "Close external apps",
++    "embedHint": "If an app stays blank, its site blocks embedding. Use Open in new tab.",
++    "invalidUrl": "This app's URL is not an http(s) link and cannot be embedded."
++  },
+   "starPrompt": {
+     "footerAction": "nanobot에 스타 남기기",
+     "title": "도움이 되어 기뻐요.",
+@@ -783,7 +791,8 @@
+       "mcp": "MCP",
+       "apps": "앱",
+       "automations": "자동화",
+-      "skills": "스킬"
++      "skills": "스킬",
++      "externalApps": "External apps"
+     },
+     "sections": {
+       "interface": "인터페이스",
+@@ -1402,6 +1411,21 @@
+       "noMatchingPluginSkills": "일치하는 스킬이 없습니다",
+       "viewAllSkills": "모두 보기"
+     },
++    "externalApps": {
++      "help": "Pin up to 20 web apps here to open them next to your chat.",
++      "empty": "No external apps yet.",
++      "addApp": "Add app",
++      "name": "Name",
++      "namePlaceholder": "App name",
++      "url": "URL",
++      "urlPlaceholder": "https://example.com",
++      "nameRequired": "Enter a name.",
++      "nameTooLong": "Name must be at most 80 characters.",
++      "urlRequired": "Enter a URL.",
++      "urlInvalid": "Enter a valid http:// or https:// URL.",
++      "delete": "Delete {{name}}",
++      "limitReached": "Up to 20 apps are supported."
++    },
+     "channels": {
+       "help": "도움말",
+       "loading": "채널을 불러오는 중",
+diff --git a/webui/src/i18n/locales/pt-BR/common.json b/webui/src/i18n/locales/pt-BR/common.json
+index bf7ba354c..71c98c346 100644
+--- a/webui/src/i18n/locales/pt-BR/common.json
++++ b/webui/src/i18n/locales/pt-BR/common.json
+@@ -326,6 +326,14 @@
+     "closeTab": "Fechar {{name}}",
+     "closeAll": "Fechar painel de prévia"
+   },
++  "externalAppsPanel": {
++    "title": "External apps",
++    "reload": "Reload",
++    "openInNewTab": "Open in new tab",
++    "close": "Close external apps",
++    "embedHint": "If an app stays blank, its site blocks embedding. Use Open in new tab.",
++    "invalidUrl": "This app's URL is not an http(s) link and cannot be embedded."
++  },
+   "starPrompt": {
+     "footerAction": "Dê uma estrela ao nanobot",
+     "title": "Que bom poder ajudar.",
+@@ -783,7 +791,8 @@
+       "memory": "Memória",
+       "apps": "Aplicativos",
+       "automations": "Automações",
+-      "skills": "Habilidades"
++      "skills": "Habilidades",
++      "externalApps": "External apps"
+     },
+     "sections": {
+       "interface": "Interface do usuário",
+@@ -1402,6 +1411,21 @@
+       "noMatchingPluginSkills": "Nenhuma habilidade encontrada",
+       "viewAllSkills": "Ver todas"
+     },
++    "externalApps": {
++      "help": "Pin up to 20 web apps here to open them next to your chat.",
++      "empty": "No external apps yet.",
++      "addApp": "Add app",
++      "name": "Name",
++      "namePlaceholder": "App name",
++      "url": "URL",
++      "urlPlaceholder": "https://example.com",
++      "nameRequired": "Enter a name.",
++      "nameTooLong": "Name must be at most 80 characters.",
++      "urlRequired": "Enter a URL.",
++      "urlInvalid": "Enter a valid http:// or https:// URL.",
++      "delete": "Delete {{name}}",
++      "limitReached": "Up to 20 apps are supported."
++    },
+     "channels": {
+       "help": "Ajuda",
+       "loading": "Carregando canais",
+diff --git a/webui/src/i18n/locales/ru/common.json b/webui/src/i18n/locales/ru/common.json
+index 8c65cd41d..5ffd92486 100644
+--- a/webui/src/i18n/locales/ru/common.json
++++ b/webui/src/i18n/locales/ru/common.json
+@@ -326,6 +326,14 @@
+     "closeTab": "Закрыть {{name}}",
+     "closeAll": "Закрыть панель предпросмотра"
+   },
++  "externalAppsPanel": {
++    "title": "Внешние приложения",
++    "reload": "Обновить",
++    "openInNewTab": "Открыть в новой вкладке",
++    "close": "Закрыть внешние приложения",
++    "embedHint": "Если приложение не загружается, сайт запрещает встраивание. Откройте его в новой вкладке.",
++    "invalidUrl": "Ссылка этого приложения не является http(s)-адресом и не может быть встроена."
++  },
+   "starPrompt": {
+     "footerAction": "Поставить звезду nanobot на GitHub",
+     "title": "Рады, что смогли помочь.",
+@@ -783,7 +791,8 @@
+       "apps": "Приложения",
+       "automations": "Автоматизации",
+       "skills": "Навыки",
+-      "memory": "Память"
++      "memory": "Память",
++      "externalApps": "Внешние приложения"
+     },
+     "sections": {
+       "interface": "Интерфейс",
+@@ -1402,6 +1411,21 @@
+       "noMatchingPluginSkills": "Нет подходящих навыков",
+       "viewAllSkills": "Показать все"
+     },
++    "externalApps": {
++      "help": "Закрепите до 20 веб-приложений, чтобы открывать их рядом с чатом.",
++      "empty": "Внешних приложений пока нет.",
++      "addApp": "Добавить приложение",
++      "name": "Название",
++      "namePlaceholder": "Название приложения",
++      "url": "URL",
++      "urlPlaceholder": "https://example.com",
++      "nameRequired": "Введите название.",
++      "nameTooLong": "Название не должно превышать 80 символов.",
++      "urlRequired": "Введите URL.",
++      "urlInvalid": "Введите корректный http:// или https:// URL.",
++      "delete": "Удалить {{name}}",
++      "limitReached": "Поддерживается не более 20 приложений."
++    },
+     "channels": {
+       "loading": "Загрузка каналов",
+       "empty": "Нет каналов, соответствующих фильтру",
+diff --git a/webui/src/i18n/locales/vi/common.json b/webui/src/i18n/locales/vi/common.json
+index a392be4c3..2e057e83d 100644
+--- a/webui/src/i18n/locales/vi/common.json
++++ b/webui/src/i18n/locales/vi/common.json
+@@ -326,6 +326,14 @@
+     "closeTab": "Đóng {{name}}",
+     "closeAll": "Đóng khung xem trước"
+   },
++  "externalAppsPanel": {
++    "title": "External apps",
++    "reload": "Reload",
++    "openInNewTab": "Open in new tab",
++    "close": "Close external apps",
++    "embedHint": "If an app stays blank, its site blocks embedding. Use Open in new tab.",
++    "invalidUrl": "This app's URL is not an http(s) link and cannot be embedded."
++  },
+   "starPrompt": {
+     "footerAction": "Tặng nanobot một sao",
+     "title": "Thật vui khi giúp được bạn.",
+@@ -783,7 +791,8 @@
+       "mcp": "MCP",
+       "apps": "Ứng dụng",
+       "automations": "Tự động hóa",
+-      "skills": "Kỹ năng"
++      "skills": "Kỹ năng",
++      "externalApps": "External apps"
+     },
+     "sections": {
+       "interface": "Giao diện",
+@@ -1402,6 +1411,21 @@
+       "noMatchingPluginSkills": "Không có kỹ năng phù hợp",
+       "viewAllSkills": "Xem tất cả"
+     },
++    "externalApps": {
++      "help": "Pin up to 20 web apps here to open them next to your chat.",
++      "empty": "No external apps yet.",
++      "addApp": "Add app",
++      "name": "Name",
++      "namePlaceholder": "App name",
++      "url": "URL",
++      "urlPlaceholder": "https://example.com",
++      "nameRequired": "Enter a name.",
++      "nameTooLong": "Name must be at most 80 characters.",
++      "urlRequired": "Enter a URL.",
++      "urlInvalid": "Enter a valid http:// or https:// URL.",
++      "delete": "Delete {{name}}",
++      "limitReached": "Up to 20 apps are supported."
++    },
+     "channels": {
+       "help": "Trợ giúp",
+       "loading": "Đang tải kênh",
+diff --git a/webui/src/i18n/locales/zh-CN/common.json b/webui/src/i18n/locales/zh-CN/common.json
+index a53a392b3..b8141e7f2 100644
+--- a/webui/src/i18n/locales/zh-CN/common.json
++++ b/webui/src/i18n/locales/zh-CN/common.json
+@@ -326,6 +326,14 @@
+     "closeTab": "关闭 {{name}}",
+     "closeAll": "关闭预览栏"
+   },
++  "externalAppsPanel": {
++    "title": "External apps",
++    "reload": "Reload",
++    "openInNewTab": "Open in new tab",
++    "close": "Close external apps",
++    "embedHint": "If an app stays blank, its site blocks embedding. Use Open in new tab.",
++    "invalidUrl": "This app's URL is not an http(s) link and cannot be embedded."
++  },
+   "starPrompt": {
+     "footerAction": "给 nanobot 点个 Star",
+     "title": "很高兴，能帮上你的忙。",
+@@ -783,7 +791,8 @@
+       "apps": "应用",
+       "automations": "任务",
+       "skills": "技能",
+-      "memory": "记忆"
++      "memory": "记忆",
++      "externalApps": "External apps"
+     },
+     "sections": {
+       "interface": "界面",
+@@ -1402,6 +1411,21 @@
+       "noMatchingPluginSkills": "没有匹配的技能",
+       "viewAllSkills": "查看全部"
+     },
++    "externalApps": {
++      "help": "Pin up to 20 web apps here to open them next to your chat.",
++      "empty": "No external apps yet.",
++      "addApp": "Add app",
++      "name": "Name",
++      "namePlaceholder": "App name",
++      "url": "URL",
++      "urlPlaceholder": "https://example.com",
++      "nameRequired": "Enter a name.",
++      "nameTooLong": "Name must be at most 80 characters.",
++      "urlRequired": "Enter a URL.",
++      "urlInvalid": "Enter a valid http:// or https:// URL.",
++      "delete": "Delete {{name}}",
++      "limitReached": "Up to 20 apps are supported."
++    },
+     "channels": {
+       "loading": "正在加载聊天平台",
+       "empty": "没有匹配的聊天平台",
+diff --git a/webui/src/i18n/locales/zh-TW/common.json b/webui/src/i18n/locales/zh-TW/common.json
+index 38baccafb..6cfb421f8 100644
+--- a/webui/src/i18n/locales/zh-TW/common.json
++++ b/webui/src/i18n/locales/zh-TW/common.json
+@@ -326,6 +326,14 @@
+     "closeTab": "關閉 {{name}}",
+     "closeAll": "關閉預覽欄"
+   },
++  "externalAppsPanel": {
++    "title": "External apps",
++    "reload": "Reload",
++    "openInNewTab": "Open in new tab",
++    "close": "Close external apps",
++    "embedHint": "If an app stays blank, its site blocks embedding. Use Open in new tab.",
++    "invalidUrl": "This app's URL is not an http(s) link and cannot be embedded."
++  },
+   "starPrompt": {
+     "footerAction": "給 nanobot 一顆 Star",
+     "title": "很高興，能幫上你的忙。",
+@@ -783,7 +791,8 @@
+       "mcp": "MCP",
+       "apps": "應用程式",
+       "automations": "任務",
+-      "skills": "技能"
++      "skills": "技能",
++      "externalApps": "External apps"
+     },
+     "sections": {
+       "interface": "介面",
+@@ -1402,6 +1411,21 @@
+       "noMatchingPluginSkills": "找不到符合的技能",
+       "viewAllSkills": "查看全部"
+     },
++    "externalApps": {
++      "help": "Pin up to 20 web apps here to open them next to your chat.",
++      "empty": "No external apps yet.",
++      "addApp": "Add app",
++      "name": "Name",
++      "namePlaceholder": "App name",
++      "url": "URL",
++      "urlPlaceholder": "https://example.com",
++      "nameRequired": "Enter a name.",
++      "nameTooLong": "Name must be at most 80 characters.",
++      "urlRequired": "Enter a URL.",
++      "urlInvalid": "Enter a valid http:// or https:// URL.",
++      "delete": "Delete {{name}}",
++      "limitReached": "Up to 20 apps are supported."
++    },
+     "channels": {
+       "loading": "正在載入通訊管道",
+       "empty": "沒有符合條件的通訊管道",
+diff --git a/webui/src/lib/api.ts b/webui/src/lib/api.ts
+index 0baae57e9..a782d8fbb 100644
+--- a/webui/src/lib/api.ts
++++ b/webui/src/lib/api.ts
+@@ -13,6 +13,7 @@ import type {
+   SessionModelOptions,
+   ContextGraph,
+   CliAppsPayload,
++  ExternalAppConfig,
+   FilePreviewPayload,
+   FileReferenceMetadata,
+   ImageGenerationSettingsUpdate,
+@@ -1582,6 +1583,19 @@ export async function updateRuntimeConfigSettings(
+   return mutation<SettingsPayload>(transport, "settings.runtime_config.update", { values });
+ }
+ 
++export async function updateExternalApps(
++  transport: WebUIMutationTransport,
++  apps: ExternalAppConfig[],
++): Promise<SettingsPayload> {
++  return mutation<SettingsPayload>(transport, "settings.external_apps.update", {
++    external_apps: apps.map((app) => ({
++      id: app.id.trim(),
++      name: app.name.trim(),
++      url: app.url.trim(),
++    })),
++  });
++}
++
+ export async function checkSandboxSettings(
+   transport: WebUIMutationTransport,
+ ): Promise<{ sandbox: import("@/lib/types").SandboxCheck }> {
+diff --git a/webui/src/lib/external-apps.ts b/webui/src/lib/external-apps.ts
+new file mode 100644
+index 000000000..bf4a32843
+--- /dev/null
++++ b/webui/src/lib/external-apps.ts
+@@ -0,0 +1,50 @@
++import type { ExternalAppConfig } from "@/lib/types";
++
++export const EXTERNAL_APP_NAME_MAX_LENGTH = 80;
++export const EXTERNAL_APP_MAX_COUNT = 20;
++
++/** Only absolute http(s) URLs with a host and no whitespace may be embedded or linked. */
++export function isEmbeddableAppUrl(url: string): boolean {
++  const trimmed = url.trim();
++  if (!trimmed || /\s/.test(trimmed)) return false;
++  try {
++    const parsed = new URL(trimmed);
++    return (parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.hostname);
++  } catch {
++    return false;
++  }
++}
++
++export function externalAppNameError(name: string): string | null {
++  const trimmed = name.trim();
++  if (!trimmed) return "required";
++  if (trimmed.length > EXTERNAL_APP_NAME_MAX_LENGTH) return "tooLong";
++  return null;
++}
++
++export function externalAppUrlError(url: string): string | null {
++  const trimmed = url.trim();
++  if (!trimmed) return "required";
++  if (!isEmbeddableAppUrl(trimmed)) return "invalid";
++  return null;
++}
++
++function slugifyAppName(name: string): string {
++  const slug = name.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
++  return slug.slice(0, 48) || "app";
++}
++
++/** Derive a unique id from the app name, appending a counter when needed. */
++export function nextExternalAppId(name: string, existing: readonly string[]): string {
++  const taken = new Set(existing);
++  const base = slugifyAppName(name);
++  if (!taken.has(base)) return base;
++  let counter = 2;
++  while (taken.has(`${base}-${counter}`)) counter += 1;
++  return `${base}-${counter}`;
++}
++
++/** UI snapshot of the configured apps, tolerant of missing payload fields. */
++export function externalAppsFromSettings(apps: readonly ExternalAppConfig[] | undefined): ExternalAppConfig[] {
++  return (apps ?? []).filter((app) => app && typeof app.id === "string" && typeof app.url === "string");
++}
+diff --git a/webui/src/lib/types.ts b/webui/src/lib/types.ts
+index a8038c8ca..4d0fb4ebd 100644
+--- a/webui/src/lib/types.ts
++++ b/webui/src/lib/types.ts
+@@ -620,6 +620,13 @@ export interface WebUIIngressLimits {
+ }
+ 
+ export type RuntimeSurface = "browser" | "native";
++
++export interface ExternalAppConfig {
++  id: string;
++  name: string;
++  url: string;
++}
++
+ type SettingsApplyStatus =
+   | "idle"
+   | "pending"
+@@ -1048,6 +1055,7 @@ export interface SettingsPayload extends RestartState {
+     chat_apps_url: string;
+     latest_url?: string;
+   };
++  external_apps?: ExternalAppConfig[];
+ }
+ 
+ interface AppPackageRef {
+diff --git a/webui/src/tests/external-apps.test.tsx b/webui/src/tests/external-apps.test.tsx
+new file mode 100644
+index 000000000..fb890d673
+--- /dev/null
++++ b/webui/src/tests/external-apps.test.tsx
+@@ -0,0 +1,274 @@
++import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
++import userEvent from "@testing-library/user-event";
++import { afterEach, describe, expect, it, vi } from "vitest";
++
++import { ExternalAppsPanel } from "@/components/ExternalAppsPanel";
++import { isEmbeddableAppUrl, nextExternalAppId } from "@/lib/external-apps";
++import type { ExternalAppConfig, SettingsPayload } from "@/lib/types";
++import {
++  installSettingsViewTestHooks,
++  renderSettingsView,
++  requestMutationMock,
++  settingsPayload,
++} from "@/tests/settings-test-utils";
++
++const GRAFANA: ExternalAppConfig = { id: "grafana", name: "Grafana", url: "https://dash.example.com" };
++const JENKINS: ExternalAppConfig = { id: "jenkins", name: "Jenkins", url: "http://127.0.0.1:8080" };
++
++function payloadWithApps(apps: ExternalAppConfig[]): SettingsPayload {
++  return { ...settingsPayload(), external_apps: apps };
++}
++
++describe("Settings external apps section", () => {
++  installSettingsViewTestHooks();
++
++  it("shows the empty state and adds a valid https app", async () => {
++    const user = userEvent.setup();
++    requestMutationMock.mockResolvedValue(payloadWithApps([GRAFANA]));
++    renderSettingsView({ initialSection: "externalApps", initialSettings: settingsPayload() });
++
++    expect(screen.getByText("No external apps yet.")).toBeVisible();
++    expect(requestMutationMock).not.toHaveBeenCalled();
++
++    await user.click(screen.getByRole("button", { name: "Add app" }));
++    await user.type(screen.getByLabelText("Name"), "  Grafana  ");
++    await user.type(screen.getByLabelText("URL"), "  https://dash.example.com  ");
++    await user.click(screen.getByRole("button", { name: "Add app" }));
++
++    await waitFor(() => expect(requestMutationMock).toHaveBeenCalledWith(
++      "settings.external_apps.update",
++      { external_apps: [GRAFANA] },
++      expect.any(Number),
++    ));
++    expect(await screen.findByText(GRAFANA.url)).toBeVisible();
++  });
++
++  it("rejects javascript and malformed URLs without calling the gateway", async () => {
++    const user = userEvent.setup();
++    renderSettingsView({ initialSection: "externalApps", initialSettings: settingsPayload() });
++
++    for (const url of ["javascript:alert(1)", "not-a-url", "https://bad host.com"]) {
++      await user.click(screen.getByRole("button", { name: "Add app" }));
++      await user.type(screen.getByLabelText("Name"), "Evil");
++      await user.type(screen.getByLabelText("URL"), url);
++      await user.click(screen.getByRole("button", { name: "Add app" }));
++      expect(await screen.findByRole("alert")).toHaveTextContent(
++        "Enter a valid http:// or https:// URL.",
++      );
++      expect(requestMutationMock).not.toHaveBeenCalled();
++      await user.click(screen.getByRole("button", { name: "Cancel" }));
++    }
++  });
++
++  it("rejects an empty name inline", async () => {
++    const user = userEvent.setup();
++    renderSettingsView({ initialSection: "externalApps", initialSettings: settingsPayload() });
++
++    await user.click(screen.getByRole("button", { name: "Add app" }));
++    await user.type(screen.getByLabelText("URL"), "https://dash.example.com");
++    await user.click(screen.getByRole("button", { name: "Add app" }));
++    expect(await screen.findByRole("alert")).toHaveTextContent("Enter a name.");
++    expect(requestMutationMock).not.toHaveBeenCalled();
++  });
++
++  it("edits an existing app and saves the whole list", async () => {
++    const user = userEvent.setup();
++    const updated = { ...GRAFANA, name: "Dashboards", url: "https://dash.example.com/team" };
++    requestMutationMock.mockResolvedValue(payloadWithApps([updated]));
++    renderSettingsView({ initialSection: "externalApps", initialSettings: payloadWithApps([GRAFANA]) });
++
++    await user.click(screen.getByRole("button", { name: "Edit" }));
++    const nameInput = screen.getByLabelText("Name");
++    expect(nameInput).toHaveValue(GRAFANA.name);
++    await user.clear(nameInput);
++    await user.type(nameInput, updated.name);
++    await user.clear(screen.getByLabelText("URL"));
++    await user.type(screen.getByLabelText("URL"), updated.url);
++    await user.click(screen.getByRole("button", { name: "Save" }));
++
++    await waitFor(() => expect(requestMutationMock).toHaveBeenCalledWith(
++      "settings.external_apps.update",
++      { external_apps: [updated] },
++      expect.any(Number),
++    ));
++  });
++
++  it("deletes an app from the row action and saves the remaining list", async () => {
++    const user = userEvent.setup();
++    requestMutationMock.mockResolvedValue(payloadWithApps([GRAFANA]));
++    renderSettingsView({ initialSection: "externalApps", initialSettings: payloadWithApps([GRAFANA, JENKINS]) });
++
++    await user.click(screen.getByRole("button", { name: "Delete Jenkins" }));
++
++    await waitFor(() => expect(requestMutationMock).toHaveBeenCalledWith(
++      "settings.external_apps.update",
++      { external_apps: [GRAFANA] },
++      expect.any(Number),
++    ));
++  });
++
++  it("rejects names longer than 80 characters and enforces the 20-app limit", async () => {
++    const user = userEvent.setup();
++    renderSettingsView({ initialSection: "externalApps", initialSettings: settingsPayload() });
++
++    await user.click(screen.getByRole("button", { name: "Add app" }));
++    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "a".repeat(81) } });
++    fireEvent.change(screen.getByLabelText("URL"), { target: { value: "https://dash.example.com" } });
++    await user.click(screen.getByRole("button", { name: "Add app" }));
++    expect(await screen.findByRole("alert")).toHaveTextContent(
++      "Name must be at most 80 characters.",
++    );
++    expect(requestMutationMock).not.toHaveBeenCalled();
++
++    cleanup();
++    const twentyApps = Array.from({ length: 20 }, (_, i) => ({
++      id: `app-${i}`,
++      name: `App ${i}`,
++      url: `https://app-${i}.example.com`,
++    }));
++    renderSettingsView({ initialSection: "externalApps", initialSettings: payloadWithApps(twentyApps) });
++    await user.click(screen.getByRole("button", { name: "Add app" }));
++    await user.type(screen.getByLabelText("Name"), "One Too Many");
++    await user.type(screen.getByLabelText("URL"), "https://extra.example.com");
++    await user.click(screen.getByRole("button", { name: "Add app" }));
++    expect(await screen.findByText("Up to 20 apps are supported.")).toBeVisible();
++    expect(requestMutationMock).not.toHaveBeenCalled();
++  });
++
++  it("surfaces an error toast when saving external apps fails", async () => {
++    const user = userEvent.setup();
++    requestMutationMock.mockRejectedValueOnce(new Error("save rejected"));
++    renderSettingsView({ initialSection: "externalApps", initialSettings: settingsPayload() });
++
++    await user.click(screen.getByRole("button", { name: "Add app" }));
++    await user.type(screen.getByLabelText("Name"), "Grafana");
++    await user.type(screen.getByLabelText("URL"), "https://dash.example.com");
++    await user.click(screen.getByRole("button", { name: "Add app" }));
++
++    expect(await screen.findByText("save rejected")).toBeVisible();
++  });
++
++  it("generates unique ids on name collisions and rejects whitespace URLs", () => {
++    expect(nextExternalAppId("Grafana", ["grafana", "grafana-2"])).toBe("grafana-3");
++    expect(nextExternalAppId("???", [])).toBe("app");
++    expect(isEmbeddableAppUrl("https://example.com/path")).toBe(true);
++    expect(isEmbeddableAppUrl("https://bad host.com")).toBe(false);
++    expect(isEmbeddableAppUrl("https://example.com\nfoo")).toBe(false);
++  });
++});
++
++function renderPanel(props: Partial<Parameters<typeof ExternalAppsPanel>[0]>) {
++  return render(
++    <ExternalAppsPanel
++      apps={[GRAFANA, JENKINS]}
++      open
++      width={420}
++      activeId={GRAFANA.id}
++      onSelect={() => {}}
++      onClose={() => {}}
++      onResizeStart={() => {}}
++      {...props}
++    />,
++  );
++}
++
++describe("External apps panel", () => {
++  afterEach(() => cleanup());
++
++  it("renders app tabs, the active iframe, and toolbar actions", () => {
++    const onSelect = vi.fn();
++    renderPanel({ onSelect });
++
++    const tabs = screen.getByRole("tablist", { name: "External apps" });
++    expect(tabs).toBeVisible();
++    expect(within(tabs).getAllByRole("tab")).toHaveLength(2);
++
++    const frame = screen.getByTitle(GRAFANA.name);
++    expect(frame).toHaveAttribute("src", GRAFANA.url);
++    expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
++
++    const newTab = screen.getByRole("link", { name: "Open in new tab" });
++    expect(newTab).toHaveAttribute("href", GRAFANA.url);
++    expect(newTab).toHaveAttribute("target", "_blank");
++    expect(newTab).toHaveAttribute("rel", "noopener noreferrer");
++
++    expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
++    expect(screen.getByRole("button", { name: "Close external apps" })).toBeVisible();
++    expect(screen.getByText(/site blocks embedding/)).toBeVisible();
++  });
++
++  it("switches apps from the tab list", async () => {
++    const user = userEvent.setup();
++    const onSelect = vi.fn();
++    const { rerender } = renderPanel({ onSelect });
++
++    await user.click(screen.getByRole("tab", { name: JENKINS.name }));
++    expect(onSelect).toHaveBeenCalledWith(JENKINS.id);
++
++    rerender(
++      <ExternalAppsPanel
++        apps={[GRAFANA, JENKINS]}
++        open
++        width={420}
++        activeId={JENKINS.id}
++        onSelect={() => {}}
++        onClose={() => {}}
++        onResizeStart={() => {}}
++      />,
++    );
++    expect(screen.getByTitle(JENKINS.name)).toHaveAttribute("src", JENKINS.url);
++    expect(screen.queryByTitle(GRAFANA.name)).not.toBeInTheDocument();
++  });
++
++  it("supports keyboard roving focus across app tabs and wires ARIA panel ids", async () => {
++    const user = userEvent.setup();
++    const onSelect = vi.fn();
++    renderPanel({ onSelect });
++
++    const firstTab = screen.getByRole("tab", { name: GRAFANA.name });
++    const secondTab = screen.getByRole("tab", { name: JENKINS.name });
++    const panel = screen.getByRole("tabpanel");
++
++    expect(firstTab).toHaveAttribute("aria-controls", panel.id);
++    expect(panel).toHaveAttribute("aria-labelledby", firstTab.id);
++
++    firstTab.focus();
++    await user.keyboard("{ArrowRight}");
++    expect(onSelect).toHaveBeenCalledWith(JENKINS.id);
++    expect(secondTab).toHaveFocus();
++
++    await user.keyboard("{Home}");
++    expect(onSelect).toHaveBeenLastCalledWith(GRAFANA.id);
++    expect(firstTab).toHaveFocus();
++
++    await user.keyboard("{End}");
++    expect(onSelect).toHaveBeenLastCalledWith(JENKINS.id);
++    expect(secondTab).toHaveFocus();
++  });
++
++  it("remounts the frame on reload and reports close", async () => {
++    const user = userEvent.setup();
++    const onClose = vi.fn();
++    renderPanel({ onClose });
++
++    const before = screen.getByTitle(GRAFANA.name);
++    await user.click(screen.getByRole("button", { name: "Reload" }));
++    const after = screen.getByTitle(GRAFANA.name);
++    expect(after).toHaveAttribute("src", GRAFANA.url);
++    expect(after).not.toBe(before);
++
++    await user.click(screen.getByRole("button", { name: "Close external apps" }));
++    expect(onClose).toHaveBeenCalledTimes(1);
++  });
++
++  it("shows the app title without tabs for a single app and refuses unsafe URLs", () => {
++    const unsafe: ExternalAppConfig = { id: "evil", name: "Evil", url: "javascript:alert(1)" };
++    renderPanel({ apps: [unsafe], activeId: unsafe.id });
++
++    expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
++    expect(screen.getByText(unsafe.name)).toBeVisible();
++    expect(screen.queryByTitle(unsafe.name)).not.toBeInTheDocument();
++    expect(screen.queryByRole("link", { name: "Open in new tab" })).not.toBeInTheDocument();
++    expect(screen.getByText(/not an http\(s\) link/)).toBeVisible();
++  });
++});
+diff --git a/webui/src/tests/thread-shell.test.tsx b/webui/src/tests/thread-shell.test.tsx
+index 38cf1b75a..60cb665c6 100644
+--- a/webui/src/tests/thread-shell.test.tsx
++++ b/webui/src/tests/thread-shell.test.tsx
+@@ -4969,4 +4969,71 @@ describe("ThreadShell", () => {
+     }
+   });
+ 
++  it("shows the External apps trigger when configured and keeps the side slot mutually exclusive", async () => {
++    const client = makeClient();
++    const envelope = { chat_id: "ext-apps-chat", turn_id: "turn-1" };
++    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => Promise.resolve(
++      String(input).includes("websocket%3Aext-apps-chat/webui-thread")
++        ? httpJson({
++            schemaVersion: 3,
++            projection: "events",
++            active_turn_id: null,
++            has_pending_tool_calls: false,
++            events: [{ ...envelope, event: "user_message", text: "Hello", starts_turn: true, turn_seq: 0 }],
++          })
++        : { ok: false, status: 404, json: async () => ({}) },
++    )));
++
++    const baseSettings = modelSettings("test-model", "deepseek");
++    const view = render(wrap(client, <ThreadShell
++      session={session("ext-apps-chat")}
++      title="External apps thread"
++      onToggleSidebar={() => {}}
++      settingsSnapshot={baseSettings}
++    />));
++    await screen.findByText("Hello");
++    expect(screen.queryByRole("button", { name: "External apps" })).not.toBeInTheDocument();
++
++    view.rerender(wrap(client, <ThreadShell
++      session={session("ext-apps-chat")}
++      title="External apps thread"
++      onToggleSidebar={() => {}}
++      settingsSnapshot={{
++        ...baseSettings,
++        external_apps: [{ id: "grafana", name: "Grafana", url: "https://dash.example.com" }],
++      }}
++    />));
++    const trigger = await screen.findByRole("button", { name: "External apps" });
++    expect(trigger).toHaveAttribute("aria-pressed", "false");
++
++    fireEvent.click(trigger);
++    expect(trigger).toHaveAttribute("aria-pressed", "true");
++    expect(await screen.findByTestId("external-apps-panel")).toBeVisible();
++    expect(screen.getByTitle("Grafana")).toHaveAttribute("src", "https://dash.example.com");
++
++    act(() => client._emitChat("ext-apps-chat", {
++      ...envelope,
++      event: "model_request",
++      request_id: "r1",
++      run_id: "run",
++      phase: "completed",
++      sequence: 1,
++      turn_seq: 1,
++      context_window_tokens: 1000,
++      usage: { prompt_tokens: 100, completion_tokens: 10, context_tokens: 100, request_count: 1 },
++      round_usages: [{ prompt_tokens: 100, completion_tokens: 10 }],
++      context_graph: { nodes: [{ path: "/first.md", name: "first.md", state: "loaded", tokens: 40 }], edges: [] },
++    }));
++    const usageTrigger = await screen.findByTestId("composer-context-usage");
++    fireEvent.click(usageTrigger);
++    await waitFor(() => expect(trigger).toHaveAttribute("aria-pressed", "false"));
++
++    fireEvent.click(trigger);
++    expect(trigger).toHaveAttribute("aria-pressed", "true");
++    expect(await screen.findByTestId("external-apps-panel")).toBeVisible();
++
++    fireEvent.click(trigger);
++    expect(trigger).toHaveAttribute("aria-pressed", "false");
++  });
++
+ });
+-- 
+2.55.0.windows.5
+

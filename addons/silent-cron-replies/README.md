@@ -65,7 +65,7 @@ None. The patch has no settings: silence is decided per turn, by the agent's fin
 |---|---|
 | release `v0.5.0` | Tested |
 | `a7c06ad33` (12 Dec 2026) | Applies cleanly |
-| current upstream `main` (13 Dec 2026) | Applies cleanly |
+| `09f47c568` (15 Dec 2026) | Tested — applies cleanly, `test_turn_delivery.py` and `ruff` pass |
 
 ## Uninstall
 

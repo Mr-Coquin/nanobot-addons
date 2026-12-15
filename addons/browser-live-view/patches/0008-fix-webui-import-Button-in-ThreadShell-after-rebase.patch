@@ -1,0 +1,24 @@
+From 9c471fd44a6c283953ce6e7bc0e2dccd60128f34 Mon Sep 17 00:00:00 2001
+From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 12:39:28 +0200
+Subject: [PATCH 8/8] fix(webui): import Button in ThreadShell after rebase
+
+---
+ webui/src/components/thread/ThreadShell.tsx | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/webui/src/components/thread/ThreadShell.tsx b/webui/src/components/thread/ThreadShell.tsx
+index 20f77d97f..89bb3b0b9 100644
+--- a/webui/src/components/thread/ThreadShell.tsx
++++ b/webui/src/components/thread/ThreadShell.tsx
+@@ -35,6 +35,7 @@ import type { QuoteSelection } from "./AssistantSelectionAction";
+ import { QuoteHighlights, revealQuote } from "./quote-ranges";
+ import { ThreadComposer } from "@/components/thread/ThreadComposer";
+ import { ShakeBox } from "@/components/ui/motion-primitives";
++import { Button } from "@/components/ui/button";
+ import { useGatewayOfflineState } from "@/hooks/useGatewayOfflineState";
+ import { ChatCreationCancelledError } from "@/lib/nanobot-client";
+ import { ThreadWelcomeMark } from "@/components/thread/ThreadWelcomeMark";
+-- 
+2.55.0.windows.5
+

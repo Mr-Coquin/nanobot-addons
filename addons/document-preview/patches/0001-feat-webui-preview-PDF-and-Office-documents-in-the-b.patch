@@ -1,4 +1,4 @@
-From 7ac3f92d0149293671b18064f529c2d65f89f156 Mon Sep 17 00:00:00 2001
+From f83d2868e98972e4d75f0ab34f372c037e5a9a82 Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 20:23:43 +0200
 Subject: [PATCH 1/3] feat(webui): preview PDF and Office documents in the
@@ -18,6 +18,7 @@ download action.
  nanobot/webui/media_api.py                    |  86 ++++--
  nanobot/webui/media_gateway.py                |  14 +
  nanobot/webui/ws_http.py                      |  34 +++
+ packages/client-core/gateway-requests.ts      |  11 +-
  tests/webui/test_document_preview.py          | 235 ++++++++++++++++
  tests/webui/test_file_preview.py              |  12 +-
  webui/src/components/AttachmentCard.tsx       |  64 +++--
@@ -42,10 +43,9 @@ download action.
  webui/src/lib/api.ts                          |  32 ++-
  webui/src/lib/file-preview-resource.ts        |   2 +-
  webui/src/lib/media.ts                        |  35 +++
- webui/src/lib/nanobot-client.ts               |  10 +-
- webui/src/lib/types.ts                        |   3 +-
+ webui/src/lib/types.ts                        |   1 +
  .../src/tests/file-preview-document.test.tsx  | 131 +++++++++
- 34 files changed, 1197 insertions(+), 94 deletions(-)
+ 34 files changed, 1197 insertions(+), 93 deletions(-)
  create mode 100644 nanobot/webui/document_preview.py
  create mode 100644 tests/webui/test_document_preview.py
  create mode 100644 webui/src/tests/file-preview-document.test.tsx
@@ -384,10 +384,10 @@ index 3ab4ad405..714fa5e96 100644
              raise WebUIFilePreviewError(413, "image is too large to preview (maximum 8 MiB)")
      elif _is_binary_content(prefix):
 diff --git a/nanobot/webui/inbound_commands.py b/nanobot/webui/inbound_commands.py
-index 9e7cd7dcd..d96b89a6a 100644
+index 7dc982913..c6b508b1a 100644
 --- a/nanobot/webui/inbound_commands.py
 +++ b/nanobot/webui/inbound_commands.py
-@@ -55,6 +55,7 @@ from nanobot.utils.prompt_templates import render_template
+@@ -56,6 +56,7 @@ from nanobot.utils.prompt_templates import render_template
  from nanobot.webui.active_dialogue_feed import ActiveDialogueFeed
  from nanobot.webui.attachments import inspect_local_attachment
  from nanobot.webui.cli_apps_api import normalize_cli_app_mentions
@@ -395,7 +395,7 @@ index 9e7cd7dcd..d96b89a6a 100644
  from nanobot.webui.file_preview import (
      WebUIFilePreviewError,
      file_preview_availability_payload,
-@@ -1209,6 +1210,42 @@ class WebUICommandRouter:
+@@ -1240,6 +1241,42 @@ class WebUICommandRouter:
                  await self.send_webui_response(connection, request_id, result=result)
              return
  
@@ -438,7 +438,7 @@ index 9e7cd7dcd..d96b89a6a 100644
          payload_digest = hashlib.sha256(
              json.dumps(
                  payload,
-@@ -1443,13 +1480,20 @@ class WebUICommandRouter:
+@@ -1484,13 +1521,20 @@ class WebUICommandRouter:
          result: Any = None,
          status: int | None = None,
          message: str | None = None,
@@ -586,7 +586,7 @@ index cfebefee0..6a4b21476 100644
  
  
 diff --git a/nanobot/webui/media_gateway.py b/nanobot/webui/media_gateway.py
-index b3c33308e..af164d85e 100644
+index 45e5335f1..d071e5312 100644
 --- a/nanobot/webui/media_gateway.py
 +++ b/nanobot/webui/media_gateway.py
 @@ -12,6 +12,7 @@ from nanobot.config.paths import get_media_dir
@@ -618,10 +618,10 @@ index b3c33308e..af164d85e 100644
          return sign_or_stage_media_path(
              path,
 diff --git a/nanobot/webui/ws_http.py b/nanobot/webui/ws_http.py
-index 193c23ec4..020143f6f 100644
+index 678d40508..2bba9f3ac 100644
 --- a/nanobot/webui/ws_http.py
 +++ b/nanobot/webui/ws_http.py
-@@ -54,6 +54,7 @@ from nanobot.webui.channel_history import (
+@@ -52,6 +52,7 @@ from nanobot.webui.channel_history import (
      has_public_channel_history,
      read_channel_history,
  )
@@ -629,15 +629,15 @@ index 193c23ec4..020143f6f 100644
  from nanobot.webui.file_preview import (
      WebUIFilePreviewError,
      file_preview_availability_payload,
-@@ -245,6 +246,7 @@ _SESSION_TRACE_DETAIL_RE = re.compile(r"^/api/sessions/([^/]+)/webui-thread/trac
+@@ -223,6 +224,7 @@ _SESSION_TRACE_DETAIL_RE = re.compile(r"^/api/sessions/([^/]+)/webui-thread/trac
  _SESSION_WEBUI_THREAD_RE = re.compile(r"^/api/sessions/([^/]+)/webui-thread$")
  _SESSION_CONTEXT_RE = re.compile(r"^/api/sessions/([^/]+)/context$")
  _SESSION_FILE_PREVIEW_RE = re.compile(r"^/api/sessions/([^/]+)/file-preview$")
 +_SESSION_DOCUMENT_PREVIEW_RE = re.compile(r"^/api/sessions/([^/]+)/document-preview$")
  _SESSION_AUTOMATIONS_RE = re.compile(r"^/api/sessions/([^/]+)/automations$")
- _SESSION_SUBAGENT_THREAD_RE = re.compile(r"/api/sessions/([^/]+)/subagents/([^/]+)/webui-thread")
- _SESSION_SUBAGENTS_RE = re.compile(r"/api/sessions/([^/]+)/subagents")
-@@ -896,6 +898,10 @@ class GatewayHTTPHandler:
+ _SESSION_SUBAGENT_THREAD_RE = re.compile(r"^/api/sessions/([^/]+)/subagents/([^/]+)/webui-thread$")
+ _SESSION_SUBAGENTS_RE = re.compile(r"^/api/sessions/([^/]+)/subagents$")
+@@ -859,6 +861,10 @@ class GatewayHTTPHandler:
          if m:
              return await asyncio.to_thread(self._handle_file_preview, request, m.group(1))
  
@@ -648,7 +648,7 @@ index 193c23ec4..020143f6f 100644
          m = _SESSION_AUTOMATIONS_RE.match(got)
          if m:
              return await asyncio.to_thread(self._handle_session_automations, request, m.group(1))
-@@ -1497,6 +1503,34 @@ class GatewayHTTPHandler:
+@@ -1399,6 +1405,34 @@ class GatewayHTTPHandler:
              extra_headers=_NO_STORE_HEADERS,
          )
  
@@ -683,6 +683,43 @@ index 193c23ec4..020143f6f 100644
      def _handle_session_automations(self, request: WsRequest, key: str) -> Response:
          decoded_key = self._authorize_websocket_session(request, key)
          if isinstance(decoded_key, Response):
+diff --git a/packages/client-core/gateway-requests.ts b/packages/client-core/gateway-requests.ts
+index 9249199b6..5aac50ae7 100644
+--- a/packages/client-core/gateway-requests.ts
++++ b/packages/client-core/gateway-requests.ts
+@@ -16,7 +16,7 @@ export type GatewayReply =
+   | { event: "transcription_result"; request_id: string; text: string }
+   | { event: "transcription_error"; request_id?: string; detail?: string; provider?: string }
+   | { event: "webui_response"; request_id: string; ok: true; result: unknown }
+-  | { event: "webui_response"; request_id: string; ok: false; error: { status: number; message: string } };
++  | { event: "webui_response"; request_id: string; ok: false; error: { status: number; message: string; code?: string; download_url?: string } };
+ 
+ interface RequestHost {
+   /** Generate a fresh, globally unique ID, including across reconnects. */
+@@ -27,8 +27,13 @@ interface RequestHost {
+ }
+ 
+ class WebUIMutationError extends Error {
+-  constructor(readonly status: number, message: string) {
++  readonly code?: string;
++  readonly downloadUrl?: string | null;
++
++  constructor(readonly status: number, message: string, code?: string, downloadUrl?: string | null) {
+     super(message);
++    this.code = code;
++    this.downloadUrl = downloadUrl;
+     this.name = "WebUIMutationError";
+   }
+ }
+@@ -175,6 +180,8 @@ export class GatewayRequests {
+       else this.finish(id, new WebUIMutationError(
+         Number.isFinite(reply.error?.status) ? reply.error.status : 500,
+         reply.error?.message || "WebUI mutation failed",
++        reply.error?.code,
++        reply.error?.download_url ?? null,
+       ));
+     } else if (pending.kind === "audio") {
+       if (reply.event === "transcription_result") this.finish(id, undefined, reply.text);
 diff --git a/tests/webui/test_document_preview.py b/tests/webui/test_document_preview.py
 new file mode 100644
 index 000000000..4a14b1af2
@@ -1297,10 +1334,10 @@ index c2dd13ba5..4236c99d8 100644
    const ext = name.includes(".") ? name.split(".").pop() ?? "" : "";
    if (name === "dockerfile") {
 diff --git a/webui/src/components/MessageBubble.tsx b/webui/src/components/MessageBubble.tsx
-index aee86bed2..14b88dd8d 100644
+index bec25404a..964202125 100644
 --- a/webui/src/components/MessageBubble.tsx
 +++ b/webui/src/components/MessageBubble.tsx
-@@ -361,7 +361,7 @@ export function MessageBubble({
+@@ -362,7 +362,7 @@ export function MessageBubble({
      const mediaSealEnd = completeSeal;
      const userMedia = message.images?.length
        ? <ImageGallery images={media} align="right" size="compact" edgeState={mediaEdgeState} onSealEnd={mediaSealEnd} />
@@ -1309,7 +1346,7 @@ index aee86bed2..14b88dd8d 100644
      const sendingIndicator = isSending ? (
        <span
          aria-hidden="true"
-@@ -501,7 +501,7 @@ export function MessageBubble({
+@@ -541,7 +541,7 @@ function AssistantMessageBody({
                </MarkdownText>
              )}
            </div>
@@ -1317,8 +1354,8 @@ index aee86bed2..14b88dd8d 100644
 +          {media.length > 0 ? <MessageMedia media={media} align="left" onOpenFilePreview={onOpenFilePreview} /> : null}
          </InlineImageProvider>
        )}
-     </div>
-@@ -837,12 +837,14 @@ function MessageMedia({
+       {announceCompleted ? (
+@@ -882,12 +882,14 @@ function MessageMedia({
    pending = false,
    edgeState = "solid",
    onSealEnd,
@@ -1333,7 +1370,7 @@ index aee86bed2..14b88dd8d 100644
  }) {
    const inlineImages = useInlineImages();
    const seen = new Set<string>();
-@@ -860,7 +862,8 @@ function MessageMedia({
+@@ -905,7 +907,8 @@ function MessageMedia({
    if (!first) return null;
    const tile = (item: LinkedAttachment, i: number) => (
      <AttachmentTile key={`${item.kind}-${i}`} attachment={item} pending={pending} edgeState={edgeState}
@@ -1344,10 +1381,10 @@ index aee86bed2..14b88dd8d 100644
  
    return (
 diff --git a/webui/src/components/thread/ThreadShell.tsx b/webui/src/components/thread/ThreadShell.tsx
-index 00180b944..2b467d6b6 100644
+index fabc7068c..1db7043ca 100644
 --- a/webui/src/components/thread/ThreadShell.tsx
 +++ b/webui/src/components/thread/ThreadShell.tsx
-@@ -56,6 +56,7 @@ import { useNanobotStream, type SendAttachment, type SendOptions } from "@/hooks
+@@ -60,6 +60,7 @@ import { createSendingMessage, useNanobotStream, type SendAttachment, type SendO
  import { useFilePreviewState, type FilePreviewState, type FilePreviewStore } from "@/hooks/useFilePreviewState";
  import {
    ApiError,
@@ -1355,7 +1392,7 @@ index 00180b944..2b467d6b6 100644
    fetchFilePreviewAvailability,
    fetchFilePreview,
    fetchFileReferenceMetadata,
-@@ -66,6 +67,7 @@ import {
+@@ -70,6 +71,7 @@ import {
    listSlashCommands,
    type SearchMessageTarget,
  } from "@/lib/api";
@@ -1363,7 +1400,7 @@ index 00180b944..2b467d6b6 100644
  import {
    CLI_APPS_CHANGED_EVENT,
    installedCliAppsFromPayload,
-@@ -1298,12 +1300,14 @@ function ThreadShellContent({
+@@ -1336,12 +1338,14 @@ function ThreadShellContent({
      [activeDraftStore, chatId, client, draftKey, persistDraft, send, t, watchAttachmentDelivery, withWorkspaceScope],
    );
  
@@ -1381,7 +1418,7 @@ index 00180b944..2b467d6b6 100644
        }
        throw error;
      }), [client, chatId]);
-@@ -1365,8 +1369,15 @@ function ThreadShellContent({
+@@ -1415,8 +1419,15 @@ function ThreadShellContent({
    }, [chatId, client, getToken, previewSessionKey, temporary]);
    const loadFilePreview = useCallback((path: string) => {
      if (!previewSessionKey) return Promise.reject(new Error("No active session"));
@@ -1400,10 +1437,10 @@ index 00180b944..2b467d6b6 100644
    const fileActions = useMemo(() => ({
      resolveMetadata: resolveFileMetadata,
 diff --git a/webui/src/i18n/locales/en/common.json b/webui/src/i18n/locales/en/common.json
-index d0dcb672c..c5e4a7026 100644
+index 149b5ae2a..3c205b793 100644
 --- a/webui/src/i18n/locales/en/common.json
 +++ b/webui/src/i18n/locales/en/common.json
-@@ -2434,7 +2434,17 @@
+@@ -2509,7 +2509,17 @@
      "failed": "Could not preview this file.",
      "routeMissing": "File preview needs the latest gateway. Restart nanobot gateway and try again.",
      "resize": "Resize file preview",
@@ -1423,10 +1460,10 @@ index d0dcb672c..c5e4a7026 100644
    "code": {
      "fallbackLanguage": "code",
 diff --git a/webui/src/i18n/locales/es/common.json b/webui/src/i18n/locales/es/common.json
-index 0bd0fbb86..02e1fefec 100644
+index 35f0c3030..bd6dd1756 100644
 --- a/webui/src/i18n/locales/es/common.json
 +++ b/webui/src/i18n/locales/es/common.json
-@@ -2434,7 +2434,17 @@
+@@ -2509,7 +2509,17 @@
      "failed": "No se pudo previsualizar este archivo.",
      "routeMissing": "La vista previa necesita el gateway más reciente. Reinicia nanobot gateway e inténtalo de nuevo.",
      "resize": "Cambiar el tamaño de la vista previa",
@@ -1446,10 +1483,10 @@ index 0bd0fbb86..02e1fefec 100644
    "code": {
      "fallbackLanguage": "código",
 diff --git a/webui/src/i18n/locales/fr/common.json b/webui/src/i18n/locales/fr/common.json
-index 09714106e..23ee95b75 100644
+index db1cd3702..ea24effe5 100644
 --- a/webui/src/i18n/locales/fr/common.json
 +++ b/webui/src/i18n/locales/fr/common.json
-@@ -2434,7 +2434,17 @@
+@@ -2509,7 +2509,17 @@
      "failed": "Impossible de prévisualiser ce fichier.",
      "routeMissing": "L’aperçu du fichier nécessite le dernier gateway. Redémarrez nanobot gateway puis réessayez.",
      "resize": "Redimensionner l’aperçu du fichier",
@@ -1469,10 +1506,10 @@ index 09714106e..23ee95b75 100644
    "code": {
      "fallbackLanguage": "code",
 diff --git a/webui/src/i18n/locales/he/common.json b/webui/src/i18n/locales/he/common.json
-index 07a76115c..f4355b332 100644
+index 9b4c48523..5bcb7a7b6 100644
 --- a/webui/src/i18n/locales/he/common.json
 +++ b/webui/src/i18n/locales/he/common.json
-@@ -2443,7 +2443,17 @@
+@@ -2518,7 +2518,17 @@
      "failed": "לא ניתן להציג תצוגה מקדימה לקובץ הזה.",
      "routeMissing": "תצוגה מקדימה דורשת גרסה עדכנית של שער החיבור. יש להפעיל מחדש את שער החיבור של nanobot ולנסות שוב.",
      "resize": "שינוי גודל תצוגת הקובץ",
@@ -1492,10 +1529,10 @@ index 07a76115c..f4355b332 100644
    "code": {
      "fallbackLanguage": "קוד",
 diff --git a/webui/src/i18n/locales/id/common.json b/webui/src/i18n/locales/id/common.json
-index eb47719c8..ee139bc10 100644
+index 8c4c46a5f..554ef44dd 100644
 --- a/webui/src/i18n/locales/id/common.json
 +++ b/webui/src/i18n/locales/id/common.json
-@@ -2434,7 +2434,17 @@
+@@ -2509,7 +2509,17 @@
      "failed": "Tidak dapat mempratinjau file ini.",
      "routeMissing": "Pratinjau file memerlukan gateway terbaru. Mulai ulang nanobot gateway lalu coba lagi.",
      "resize": "Ubah ukuran pratinjau file",
@@ -1515,10 +1552,10 @@ index eb47719c8..ee139bc10 100644
    "code": {
      "fallbackLanguage": "kode",
 diff --git a/webui/src/i18n/locales/ja/common.json b/webui/src/i18n/locales/ja/common.json
-index 3e0905c2b..0d42fd1dd 100644
+index 60d0bc814..3f7a07ce1 100644
 --- a/webui/src/i18n/locales/ja/common.json
 +++ b/webui/src/i18n/locales/ja/common.json
-@@ -2434,7 +2434,17 @@
+@@ -2509,7 +2509,17 @@
      "failed": "このファイルをプレビューできませんでした。",
      "routeMissing": "ファイルプレビューには最新の gateway が必要です。nanobot gateway を再起動してから再試行してください。",
      "resize": "ファイルプレビューの幅を変更",
@@ -1538,10 +1575,10 @@ index 3e0905c2b..0d42fd1dd 100644
    "code": {
      "fallbackLanguage": "コード",
 diff --git a/webui/src/i18n/locales/ko/common.json b/webui/src/i18n/locales/ko/common.json
-index 2f3b4d9e3..91616462d 100644
+index c8a9f964b..ffea0d15d 100644
 --- a/webui/src/i18n/locales/ko/common.json
 +++ b/webui/src/i18n/locales/ko/common.json
-@@ -2434,7 +2434,17 @@
+@@ -2509,7 +2509,17 @@
      "failed": "이 파일을 미리 볼 수 없습니다.",
      "routeMissing": "파일 미리보기에는 최신 gateway가 필요합니다. nanobot gateway를 다시 시작한 뒤 다시 시도하세요.",
      "resize": "파일 미리보기 크기 조절",
@@ -1561,10 +1598,10 @@ index 2f3b4d9e3..91616462d 100644
    "code": {
      "fallbackLanguage": "코드",
 diff --git a/webui/src/i18n/locales/pt-BR/common.json b/webui/src/i18n/locales/pt-BR/common.json
-index 314965452..f5cadc542 100644
+index bf7ba354c..76aa53f1c 100644
 --- a/webui/src/i18n/locales/pt-BR/common.json
 +++ b/webui/src/i18n/locales/pt-BR/common.json
-@@ -2434,7 +2434,17 @@
+@@ -2509,7 +2509,17 @@
      "failed": "Não foi possível pré-visualizar este arquivo.",
      "routeMissing": "A pré-visualização de arquivo precisa do gateway mais recente. Reinicie o nanobot gateway e tente novamente.",
      "resize": "Redimensionar pré-visualização de arquivo",
@@ -1584,10 +1621,10 @@ index 314965452..f5cadc542 100644
    "code": {
      "fallbackLanguage": "código",
 diff --git a/webui/src/i18n/locales/ru/common.json b/webui/src/i18n/locales/ru/common.json
-index d055178bb..473e30696 100644
+index 8c65cd41d..04c0bad56 100644
 --- a/webui/src/i18n/locales/ru/common.json
 +++ b/webui/src/i18n/locales/ru/common.json
-@@ -2452,7 +2452,17 @@
+@@ -2527,7 +2527,17 @@
      "failed": "Не удалось просмотреть этот файл.",
      "routeMissing": "Для предпросмотра файла требуется последняя версия gateway. Перезапустите nanobot gateway и повторите попытку.",
      "resize": "Изменить размер предпросмотра",
@@ -1607,10 +1644,10 @@ index d055178bb..473e30696 100644
    "code": {
      "fallbackLanguage": "код",
 diff --git a/webui/src/i18n/locales/vi/common.json b/webui/src/i18n/locales/vi/common.json
-index 64a9c0e05..7d5ed5105 100644
+index a392be4c3..e8aac8dd6 100644
 --- a/webui/src/i18n/locales/vi/common.json
 +++ b/webui/src/i18n/locales/vi/common.json
-@@ -2434,7 +2434,17 @@
+@@ -2509,7 +2509,17 @@
      "failed": "Không thể xem trước tệp này.",
      "routeMissing": "Xem trước tệp cần gateway mới nhất. Hãy khởi động lại nanobot gateway rồi thử lại.",
      "resize": "Đổi kích thước bản xem trước tệp",
@@ -1630,10 +1667,10 @@ index 64a9c0e05..7d5ed5105 100644
    "code": {
      "fallbackLanguage": "mã",
 diff --git a/webui/src/i18n/locales/zh-CN/common.json b/webui/src/i18n/locales/zh-CN/common.json
-index d2d1b4718..e3a6a9d2a 100644
+index a53a392b3..6e92466c7 100644
 --- a/webui/src/i18n/locales/zh-CN/common.json
 +++ b/webui/src/i18n/locales/zh-CN/common.json
-@@ -2434,7 +2434,17 @@
+@@ -2509,7 +2509,17 @@
      "failed": "无法预览这个文件。",
      "routeMissing": "文件预览需要最新的网关。请重启 nanobot gateway 后再试。",
      "resize": "调整文件预览宽度",
@@ -1653,10 +1690,10 @@ index d2d1b4718..e3a6a9d2a 100644
    "code": {
      "fallbackLanguage": "代码",
 diff --git a/webui/src/i18n/locales/zh-TW/common.json b/webui/src/i18n/locales/zh-TW/common.json
-index 58ac89487..f2ebd521b 100644
+index 38baccafb..4f5e842c6 100644
 --- a/webui/src/i18n/locales/zh-TW/common.json
 +++ b/webui/src/i18n/locales/zh-TW/common.json
-@@ -2434,7 +2434,17 @@
+@@ -2509,7 +2509,17 @@
      "failed": "無法預覽這個檔案。",
      "routeMissing": "檔案預覽需要最新版本的閘道。請重新啟動 nanobot 閘道後再試一次。",
      "resize": "調整檔案預覽寬度",
@@ -1676,10 +1713,10 @@ index 58ac89487..f2ebd521b 100644
    "code": {
      "fallbackLanguage": "程式碼",
 diff --git a/webui/src/lib/api.ts b/webui/src/lib/api.ts
-index 25d07e82e..3009b2ee5 100644
+index 0baae57e9..32e2bfbbb 100644
 --- a/webui/src/lib/api.ts
 +++ b/webui/src/lib/api.ts
-@@ -82,9 +82,13 @@ function isSlashCommandLifecycle(value: unknown): value is SlashCommandLifecycle
+@@ -85,9 +85,13 @@ function isSlashCommandLifecycle(value: unknown): value is SlashCommandLifecycle
  }
  export class ApiError extends Error {
    status: number;
@@ -1694,7 +1731,7 @@ index 25d07e82e..3009b2ee5 100644
      this.name = "ApiError";
    }
  }
-@@ -123,18 +127,24 @@ async function request<T>(
+@@ -126,18 +130,24 @@ async function request<T>(
    if (!res.ok) {
      const text = typeof res.text === "function" ? (await res.text()).trim() : "";
      let message = text;
@@ -1720,7 +1757,7 @@ index 25d07e82e..3009b2ee5 100644
    }
    const contentType = res.headers?.get?.("content-type") ?? "";
    if (contentType && !contentType.toLowerCase().includes("application/json")) {
-@@ -661,6 +671,24 @@ export async function fetchFilePreview(
+@@ -736,6 +746,24 @@ export async function fetchFilePreview(
    return request(`${base}/api/sessions/${encodeURIComponent(key)}/file-preview?${query}`, token, { cache: "no-store" });
  }
  
@@ -1804,51 +1841,11 @@ index a329e30cf..78b8514f4 100644
  export function toMediaAttachment(media: {
    url?: string;
    name?: string;
-diff --git a/webui/src/lib/nanobot-client.ts b/webui/src/lib/nanobot-client.ts
-index 293fc91e5..1776b2c8d 100644
---- a/webui/src/lib/nanobot-client.ts
-+++ b/webui/src/lib/nanobot-client.ts
-@@ -168,10 +168,14 @@ interface PendingWebUIRequest extends PendingRequest<unknown> {
- 
- class WebUIMutationError extends Error {
-   status: number;
-+  code?: string;
-+  downloadUrl?: string | null;
- 
--  constructor(status: number, message: string) {
-+  constructor(status: number, message: string, code?: string, downloadUrl?: string | null) {
-     super(message);
-     this.status = status;
-+    this.code = code;
-+    this.downloadUrl = downloadUrl;
-     this.name = "WebUIMutationError";
-   }
- }
-@@ -1130,7 +1134,9 @@ export class NanobotClient {
-           ? parsed.error.status
-           : 500;
-         const message = parsed.error?.message || "WebUI mutation failed";
--        pending.reject(new WebUIMutationError(status, message));
-+        pending.reject(new WebUIMutationError(
-+          status, message, parsed.error?.code, parsed.error?.download_url ?? null,
-+        ));
-       }
-       return;
-     }
 diff --git a/webui/src/lib/types.ts b/webui/src/lib/types.ts
-index 34be96d12..45f13db5e 100644
+index a8038c8ca..0e4600110 100644
 --- a/webui/src/lib/types.ts
 +++ b/webui/src/lib/types.ts
-@@ -1794,7 +1794,7 @@ export type InboundEvent =
-       event: "webui_response";
-       request_id: string;
-       ok: false;
--      error: { status: number; message: string };
-+      error: { status: number; message: string; code?: string; download_url?: string };
-     }
-   | {
-       event: "error";
-@@ -1914,6 +1914,7 @@ interface FilePreviewMetadata {
+@@ -1835,6 +1835,7 @@ interface FilePreviewMetadata {
  export type FilePreviewPayload = FilePreviewMetadata & (
    | { kind?: "text"; language: string; content: string; truncated: boolean }
    | { kind: "image"; mime_type: string; data_url: string }
@@ -1993,3 +1990,6 @@ index 000000000..59061cda1
 +    expect(onOpenFilePreview).not.toHaveBeenCalled();
 +  });
 +});
+-- 
+2.55.0.windows.5
+

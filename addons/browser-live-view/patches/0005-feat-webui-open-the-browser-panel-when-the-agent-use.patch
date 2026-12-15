@@ -1,7 +1,7 @@
-From b67e06131a4ef4b24ec880e7e8703d802de3b8fb Mon Sep 17 00:00:00 2001
+From 23331121432e7624e37e1eee8c7ad06fd243eff8 Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 23:13:22 +0200
-Subject: [PATCH 5/7] feat(webui): open the browser panel when the agent uses
+Subject: [PATCH 5/8] feat(webui): open the browser panel when the agent uses
  the browser
 
 The live view appears on the first browser tool call of a turn (direct
@@ -12,10 +12,10 @@ never opens it, and closing it holds until the next prompt.
  1 file changed, 32 insertions(+)
 
 diff --git a/webui/src/components/thread/ThreadShell.tsx b/webui/src/components/thread/ThreadShell.tsx
-index 093a99c98..fd38982d0 100644
+index 71245052a..d92d3101f 100644
 --- a/webui/src/components/thread/ThreadShell.tsx
 +++ b/webui/src/components/thread/ThreadShell.tsx
-@@ -365,6 +365,9 @@ function useInstalledSettingItems<Payload, Item>({
+@@ -386,6 +386,9 @@ function useInstalledSettingItems<Payload, Item>({
    return items;
  }
  
@@ -25,13 +25,17 @@ index 093a99c98..fd38982d0 100644
  export function ThreadShell(props: ThreadShellProps) {
    const notify = useToast();
    return <ToastProvider scopeKey={props.session?.key ?? props.openingHistoryKey ?? null}><ThreadShellContent {...props} notify={notify} /></ToastProvider>;
-@@ -1375,9 +1378,38 @@ function ThreadShellContent({
+@@ -1419,6 +1422,7 @@ function ThreadShellContent({
  
    const handleCloseBrowserPanel = useCallback(() => {
      cancelBrowserPanelResize();
 +    browserDismissedRef.current = true;
      closeBrowserPanel();
    }, [cancelBrowserPanelResize, closeBrowserPanel]);
+ 
+@@ -1431,6 +1435,34 @@ function ThreadShellContent({
+     setSubagentSidebarOpen(open);
+   }, [cancelPreviewClose, closeBrowserPanel, closePreview]);
  
 +  // Show the agent's screen as soon as it starts using the browser, like a
 +  // live desktop. History never reopens it, and a manual close holds until the
@@ -64,3 +68,6 @@ index 093a99c98..fd38982d0 100644
    const handleClosePreviewTab = useCallback((id: string) => {
      if (previewState.tabs.length === 1) handleCloseFilePreview();
      else {
+-- 
+2.55.0.windows.5
+

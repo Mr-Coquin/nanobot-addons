@@ -1,0 +1,39 @@
+# Companion container: Chromium + Playwright MCP + noVNC live view for nanobot.
+# Copy to docker-compose.yml (or use with `docker compose -f`), export
+# NANOBOT_BROWSER_VNC_PASSWORD, then: docker compose up -d --build
+
+services:
+  nanobot-browser:
+    build: .
+    container_name: nanobot-browser
+    init: true
+    restart: unless-stopped
+    shm_size: "1g"
+    mem_limit: "2g"
+    ports:
+      # Live view: localhost only. Never publish this on 0.0.0.0 unless a
+      # reverse proxy or Tailscale adds authentication in front of it.
+      - "127.0.0.1:6080:6080"
+      # Port 8931 (Playwright MCP) is intentionally NOT published: the gateway
+      # reaches it over the Docker network as http://nanobot-browser:8931/mcp.
+    environment:
+      NANOBOT_BROWSER_VNC_PASSWORD: ${NANOBOT_BROWSER_VNC_PASSWORD}
+      # Only if you accept an unauthenticated live view behind your own auth
+      # layer (see README "Security"):
+      # NANOBOT_BROWSER_VNC_NOPW: "1"
+      # Comma-separated hosts accepted by the MCP server, in Host-header checks:
+      # MCP_ALLOWED_HOSTS: "nanobot-browser:8931,nanobot-browser,localhost,127.0.0.1"
+    volumes:
+      - ./browser-data:/data
+    networks:
+      - nanobot
+
+# The `nanobot` network must be shared with nanobot-gateway so the gateway can
+# resolve http://nanobot-browser:8931/mcp. Create it once with:
+#   docker network create nanobot
+# then attach nanobot-gateway to the same network (e.g. via a
+# docker-compose.override.yml in the nanobot repository), or change the name
+# here to an existing network both containers join.
+networks:
+  nanobot:
+    external: true

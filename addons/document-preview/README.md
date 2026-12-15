@@ -1,10 +1,10 @@
 # 📄 Document preview
 
-[![status](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7218)
+[![status](https://img.shields.io/badge/status-planned_(P2)-yellow.svg)](https://github.com/HKUDS/nanobot/issues/7218)
 
 Full-size PDF and Office document preview in the WebUI. Instead of downloading a file to check one paragraph, you open it right where the agent produced it.
 
-**Upstream proposal:** [HKUDS/nanobot#7218](https://github.com/HKUDS/nanobot/issues/7218)
+**Upstream status:** [HKUDS/nanobot#7218](https://github.com/HKUDS/nanobot/issues/7218) (accepted on the roadmap with priority P2; Office conversion to be handled separately).
 
 ## What it does
 
@@ -24,7 +24,7 @@ This add-on is a **patch series** (3 commits).
 
 | | |
 |---|---|
-| Pinned nanobot commit | [`a7c06ad33`](https://github.com/HKUDS/nanobot/commit/a7c06ad336fbadc7100c45dab7ebe361ecfaa51f) (12 Dec 2026) |
+| Pinned nanobot commit | [`09f47c568`](https://github.com/HKUDS/nanobot/commit/09f47c5688a094e66cb598c70fbbc820c0cc4c92) (15 Dec 2026) |
 | Patches | [`patches/`](patches/) — inline preview, large preview dialog, docs |
 
 1. Get nanobot at the pinned commit and apply the patches:
@@ -32,7 +32,7 @@ This add-on is a **patch series** (3 commits).
    ```bash
    git clone https://github.com/HKUDS/nanobot.git
    cd nanobot
-   git checkout a7c06ad336fbadc7100c45dab7ebe361ecfaa51f
+   git checkout 09f47c5688a094e66cb598c70fbbc820c0cc4c92
    git am /path/to/nanobot-addons/addons/document-preview/patches/*.patch
    ```
 
@@ -42,7 +42,7 @@ This add-on is a **patch series** (3 commits).
    docker compose build && docker compose up -d
    ```
 
-3. To preview Office documents (not plain PDFs), the image needs LibreOffice with `soffice` on `PATH`. Build it in with the [office tools](../docker-office-tools/) group: `NANOBOT_SYSTEM_TOOLS=office docker compose build`. That group is itself a patch series; when you apply both add-ons, apply the shared `NANOBOT_SYSTEM_TOOLS` hook patch only once (see the [office tools README](../docker-office-tools/)).
+3. To preview Office documents (not plain PDFs), the image needs LibreOffice with `soffice` on `PATH`. Layer it on top of your built image with the [office tools](../docker-office-tools/) `Dockerfile` overlay.
 
 No `config.json` entry is needed; the preview appears in the WebUI right away.
 
@@ -63,7 +63,7 @@ None. The preview is always available in the WebUI for the supported extensions,
 
 | nanobot commit | Status |
 |---|---|
-| `a7c06ad33` (12 Dec 2026) | Tested |
+| `09f47c568` (15 Dec 2026) | Tested — pytest, ruff, typecheck, WebUI build and vitest pass |
 | v0.5.0 release | Not tested |
 
 ## Uninstall

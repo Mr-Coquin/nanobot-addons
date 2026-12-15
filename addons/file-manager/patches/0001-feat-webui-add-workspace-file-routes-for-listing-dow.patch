@@ -1,4 +1,4 @@
-From 2d9d62828ba02dfb67b594a78e80dd8ffca10f62 Mon Sep 17 00:00:00 2001
+From 645bcc1dbda3300fe21f20a7c354ad70e436fbff Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 20:56:16 +0200
 Subject: [PATCH 1/5] feat(webui): add workspace file routes for listing,
@@ -718,7 +718,7 @@ index 000000000..be925bf7f
 +    finally:
 +        await client.close()
 diff --git a/nanobot/webui/gateway_services.py b/nanobot/webui/gateway_services.py
-index cf86bf3b0..001c6f24c 100644
+index 5978dd3e1..37fc72afd 100644
 --- a/nanobot/webui/gateway_services.py
 +++ b/nanobot/webui/gateway_services.py
 @@ -24,6 +24,7 @@ from nanobot.webui.session_search import SESSION_SEARCH_PATH, SessionSearchHTTP
@@ -737,7 +737,7 @@ index cf86bf3b0..001c6f24c 100644
      link_previews: LinkPreviewHTTP
      session_search: SessionSearchHTTP
      ingress: WebUIIngressPolicy
-@@ -67,6 +69,8 @@ class GatewayServices:
+@@ -68,6 +70,8 @@ class GatewayServices:
      enqueue_if_idle: EnqueueIfIdle | None = None
  
      async def handle_body_request(self, request: web.BaseRequest) -> web.StreamResponse:
@@ -746,7 +746,7 @@ index cf86bf3b0..001c6f24c 100644
          if request.raw_path == SESSION_SEARCH_PATH:
              return await self.session_search.handle(request)
          if request.raw_path == LINK_PREVIEW_PATH:
-@@ -196,6 +200,7 @@ def build_gateway_services(
+@@ -197,6 +201,7 @@ def build_gateway_services(
          tokens=tokens,
          media=media,
          uploads=uploads,
@@ -1361,10 +1361,10 @@ index 000000000..af0c4f2f0
 +            return web.json_response({"error": "upload failed"}, status=500)
 +        return web.json_response(stored, status=201)
 diff --git a/nanobot/webui/ws_http.py b/nanobot/webui/ws_http.py
-index b21655da2..140bf7cfc 100644
+index 678d40508..cf55240b2 100644
 --- a/nanobot/webui/ws_http.py
 +++ b/nanobot/webui/ws_http.py
-@@ -153,6 +153,13 @@ from nanobot.webui.transcript import (
+@@ -150,6 +150,13 @@ from nanobot.webui.transcript import (
      webui_transcript_revision,
  )
  from nanobot.webui.workspace_browser import browse_workspace_directories, workspace_locations
@@ -1378,7 +1378,7 @@ index b21655da2..140bf7cfc 100644
  from nanobot.webui.workspaces import WebUIWorkspaceController
  
  _SLOW_WEBUI_HTTP_LOG_MS = 1_000
-@@ -226,6 +233,9 @@ _SESSION_TRACE_DETAIL_RE = re.compile(r"^/api/sessions/([^/]+)/webui-thread/trac
+@@ -223,6 +230,9 @@ _SESSION_TRACE_DETAIL_RE = re.compile(r"^/api/sessions/([^/]+)/webui-thread/trac
  _SESSION_WEBUI_THREAD_RE = re.compile(r"^/api/sessions/([^/]+)/webui-thread$")
  _SESSION_CONTEXT_RE = re.compile(r"^/api/sessions/([^/]+)/context$")
  _SESSION_FILE_PREVIEW_RE = re.compile(r"^/api/sessions/([^/]+)/file-preview$")
@@ -1386,9 +1386,9 @@ index b21655da2..140bf7cfc 100644
 +_SESSION_FILES_SEARCH_RE = re.compile(r"^/api/sessions/([^/]+)/files/search$")
 +_SESSION_FILE_DOWNLOAD_RE = re.compile(r"^/api/sessions/([^/]+)/files/download$")
  _SESSION_AUTOMATIONS_RE = re.compile(r"^/api/sessions/([^/]+)/automations$")
- _SESSION_SUBAGENT_THREAD_RE = re.compile(r"/api/sessions/([^/]+)/subagents/([^/]+)/webui-thread")
- _SESSION_SUBAGENTS_RE = re.compile(r"/api/sessions/([^/]+)/subagents")
-@@ -857,6 +867,18 @@ class GatewayHTTPHandler:
+ _SESSION_SUBAGENT_THREAD_RE = re.compile(r"^/api/sessions/([^/]+)/subagents/([^/]+)/webui-thread$")
+ _SESSION_SUBAGENTS_RE = re.compile(r"^/api/sessions/([^/]+)/subagents$")
+@@ -859,6 +869,18 @@ class GatewayHTTPHandler:
          if m:
              return await asyncio.to_thread(self._handle_file_preview, request, m.group(1))
  
@@ -1407,7 +1407,7 @@ index b21655da2..140bf7cfc 100644
          m = _SESSION_AUTOMATIONS_RE.match(got)
          if m:
              return await asyncio.to_thread(self._handle_session_automations, request, m.group(1))
-@@ -1458,6 +1480,66 @@ class GatewayHTTPHandler:
+@@ -1399,6 +1421,66 @@ class GatewayHTTPHandler:
              extra_headers=_NO_STORE_HEADERS,
          )
  
@@ -1474,3 +1474,6 @@ index b21655da2..140bf7cfc 100644
      def _handle_session_automations(self, request: WsRequest, key: str) -> Response:
          decoded_key = self._authorize_websocket_session(request, key)
          if isinstance(decoded_key, Response):
+-- 
+2.55.0.windows.5
+

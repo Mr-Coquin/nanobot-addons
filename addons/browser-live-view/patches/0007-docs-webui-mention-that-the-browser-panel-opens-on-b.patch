@@ -1,7 +1,7 @@
-From 82ec581406c3238e315932e449d376fb400c959c Mon Sep 17 00:00:00 2001
+From 4bbb5a047f48e2b18ba0fe493cead8984c688a4d Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 23:43:47 +0200
-Subject: [PATCH 7/7] docs(webui): mention that the browser panel opens on
+Subject: [PATCH 7/8] docs(webui): mention that the browser panel opens on
  browser activity
 
 ---
@@ -21,3 +21,6 @@ index 6404560dc..f57f6a6fc 100644
  
  
  ### Model failures
+-- 
+2.55.0.windows.5
+

@@ -30,7 +30,7 @@ This add-on is a **patch series** (5 commits).
 
 | | |
 |---|---|
-| Pinned nanobot commit | [`136bb53f3`](https://github.com/HKUDS/nanobot/commit/136bb53f35f2d8ca645fae9c7486988d452a1b8a) (13 Dec 2026) |
+| Pinned nanobot commit | [`09f47c568`](https://github.com/HKUDS/nanobot/commit/09f47c5688a094e66cb598c70fbbc820c0cc4c92) (15 Dec 2026) |
 | Patches | [`patches/`](patches/) — routes, panel, docs, preview-pane fix, optional actions |
 | Branch | [`Mr-Coquin/nanobot:feat/webui-file-manager`](https://github.com/Mr-Coquin/nanobot/tree/feat/webui-file-manager) |
 
@@ -39,7 +39,7 @@ This add-on is a **patch series** (5 commits).
    ```bash
    git clone https://github.com/HKUDS/nanobot.git
    cd nanobot
-   git checkout 136bb53f35f2d8ca645fae9c7486988d452a1b8a
+   git checkout 09f47c5688a094e66cb598c70fbbc820c0cc4c92
    git am /path/to/nanobot-addons/addons/file-manager/patches/*.patch
    ```
 
@@ -82,7 +82,7 @@ Deleted items are moved to the `.trash` folder inside the workspace, so a mistak
 
 | nanobot commit | Status |
 |---|---|
-| `136bb53f3` (13 Dec 2026) | Tested — pytest, ruff, typecheck, WebUI build and vitest pass |
+| `09f47c568` (15 Dec 2026) | Tested — pytest, ruff, typecheck, WebUI build and vitest pass |
 
 ## Uninstall
 

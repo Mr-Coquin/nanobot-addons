@@ -1,7 +1,7 @@
-From 4ed70bbb9ff8a8cc3c0bc49c8d40fab917e5e112 Mon Sep 17 00:00:00 2001
+From e38d7082a46f7862d5f6a1558715bb47f0fed620 Mon Sep 17 00:00:00 2001
 From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 23:24:51 +0200
-Subject: [PATCH 6/7] fix(webui): ignore browser activity from history pages
+Subject: [PATCH 6/8] fix(webui): ignore browser activity from history pages
  loaded later
 
 ---
@@ -9,10 +9,10 @@ Subject: [PATCH 6/7] fix(webui): ignore browser activity from history pages
  1 file changed, 10 insertions(+), 2 deletions(-)
 
 diff --git a/webui/src/components/thread/ThreadShell.tsx b/webui/src/components/thread/ThreadShell.tsx
-index fd38982d0..cdf5ad676 100644
+index d92d3101f..20f77d97f 100644
 --- a/webui/src/components/thread/ThreadShell.tsx
 +++ b/webui/src/components/thread/ThreadShell.tsx
-@@ -1385,13 +1385,20 @@ function ThreadShellContent({
+@@ -1438,13 +1438,20 @@ function ThreadShellContent({
    // Show the agent's screen as soon as it starts using the browser, like a
    // live desktop. History never reopens it, and a manual close holds until the
    // next prompt.
@@ -35,7 +35,7 @@ index fd38982d0..cdf5ad676 100644
        browserDismissedRef.current = false;
        return;
      }
-@@ -1399,6 +1406,7 @@ function ThreadShellContent({
+@@ -1452,6 +1459,7 @@ function ThreadShellContent({
      for (const message of messages) {
        if (seen.ids.has(message.id) && !message.isStreaming) continue;
        seen.ids.add(message.id);
@@ -43,3 +43,6 @@ index fd38982d0..cdf5ad676 100644
        if (message.role === "user") browserDismissedRef.current = false;
        if (message.kind !== "trace") continue;
        const text = [
+-- 
+2.55.0.windows.5
+

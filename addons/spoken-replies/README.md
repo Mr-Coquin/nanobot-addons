@@ -20,19 +20,19 @@ Voice replies on Telegram and in the WebUI: the agent's answers are also spoken 
 
 ## Install
 
-This add-on is a **patch series** (5 commits).
+This add-on is a **patch series** (6 commits).
 
 | | |
 |---|---|
-| Pinned nanobot commit | [`a7c06ad33`](https://github.com/HKUDS/nanobot/commit/a7c06ad336fbadc7100c45dab7ebe361ecfaa51f) (12 Dec 2026) |
-| Patches | [`patches/`](patches/) — Telegram voice notes, WebUI read-aloud, first-sentence start, toggle polish, preferences fix |
+| Pinned nanobot commit | [`09f47c568`](https://github.com/HKUDS/nanobot/commit/09f47c5688a094e66cb598c70fbbc820c0cc4c92) (15 Dec 2026) |
+| Patches | [`patches/`](patches/) — Telegram voice notes, WebUI read-aloud, first-sentence start, toggle polish, preferences fix, rebase helpers |
 
 1. Get nanobot at the pinned commit and apply the patches:
 
    ```bash
    git clone https://github.com/HKUDS/nanobot.git
    cd nanobot
-   git checkout a7c06ad336fbadc7100c45dab7ebe361ecfaa51f
+   git checkout 09f47c5688a094e66cb598c70fbbc820c0cc4c92
    git am /path/to/nanobot-addons/addons/spoken-replies/patches/*.patch
    ```
 
@@ -76,7 +76,7 @@ In the WebUI, the **Read replies aloud** toggle overrides the configured mode pe
 
 ## Limits and security notes
 
-- `ffmpeg` is optional and never required: it transcodes non-Opus audio to a Telegram voice note when it is on `PATH`. Install it in the image with the [media tools](../docker-media-tools/) group, or accept the `fallback` behavior.
+- `ffmpeg` is optional and never required: it transcodes non-Opus audio to a Telegram voice note when it is on `PATH`. Add it to your image with the [media tools](../docker-media-tools/) overlay, or accept the `fallback` behavior.
 - Spoken text is the agent's reply, sent to your TTS provider — the same text as the reply itself.
 - The WebUI requests mp3 instead of Opus on Safari and transcodes with `ffmpeg` when available; one message plays at a time, and playback stops when you switch chats.
 - The read-aloud toggle is stored per browser; it is kept in memory when the browser refuses to store it.
@@ -85,7 +85,7 @@ In the WebUI, the **Read replies aloud** toggle overrides the configured mode pe
 
 | nanobot commit | Status |
 |---|---|
-| `a7c06ad33` (12 Dec 2026) | Tested |
+| `09f47c568` (15 Dec 2026) | Tested — pytest, ruff, typecheck, WebUI build and vitest pass |
 | v0.5.0 release | Not tested |
 
 ## Uninstall

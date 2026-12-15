@@ -1,0 +1,530 @@
+From 6fa14c3cd0a00b63ab1e4b44503033a3a65fee80 Mon Sep 17 00:00:00 2001
+From: Mr-Coquin <123034940+Mr-Coquin@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 13:43:41 +0200
+Subject: [PATCH 1/2] feat(webui): add externalApps config schema and settings
+ API
+
+---
+ nanobot/config/schema.py                   |  59 +++++
+ nanobot/webui/settings_api.py              |  10 +
+ nanobot/webui/settings_routes.py           |   3 +
+ nanobot/webui/settings_system.py           |  43 +++-
+ tests/webui/test_external_apps_settings.py | 256 +++++++++++++++++++++
+ tests/webui/test_settings_system.py        |   6 +-
+ 6 files changed, 375 insertions(+), 2 deletions(-)
+ create mode 100644 tests/webui/test_external_apps_settings.py
+
+diff --git a/nanobot/config/schema.py b/nanobot/config/schema.py
+index 2619e1e8f..f2f1865f7 100644
+--- a/nanobot/config/schema.py
++++ b/nanobot/config/schema.py
+@@ -1,5 +1,6 @@
+ from __future__ import annotations
+ 
++import re
+ from pathlib import Path
+ from typing import Any, ClassVar, Literal, cast
+ from urllib.parse import urlsplit
+@@ -36,6 +37,8 @@ from nanobot.cron.types import CronSchedule
+ from nanobot.providers.generation import GenerationSettings
+ from nanobot.providers.model_api import ModelAPICapabilities, RequestAPI
+ 
++_EXTERNAL_APP_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
++
+ 
+ class ChannelsConfig(Base):
+     """Configuration for chat channels.
+@@ -411,6 +414,61 @@ class ProvidersConfig(Base):
+         return self
+ 
+ 
++class ExternalAppConfig(Base):
++    """A web app embedded in the WebUI alongside the chat."""
++
++    id: str
++    name: str
++    url: str
++
++    @field_validator("id")
++    @classmethod
++    def validate_id(cls, value: str) -> str:
++        value = value.strip()
++        if not _EXTERNAL_APP_ID_RE.fullmatch(value):
++            raise ValueError("id must be 1-64 characters of letters, digits, '-' or '_'")
++        return value
++
++    @field_validator("name")
++    @classmethod
++    def validate_name(cls, value: str) -> str:
++        value = value.strip()
++        if not value:
++            raise ValueError("name must not be empty")
++        if len(value) > 80:
++            raise ValueError("name must be at most 80 characters")
++        return value
++
++    @field_validator("url")
++    @classmethod
++    def validate_url(cls, value: str) -> str:
++        value = value.strip()
++        url = urlsplit(value)
++        if (
++            url.scheme.lower() not in {"http", "https"}
++            or not url.netloc
++            or not url.hostname
++            or any(char.isspace() for char in value)
++        ):
++            raise ValueError(f"url must be an absolute http(s) URL with a host, got {value!r}")
++        return value
++
++
++class WebUIConfig(Base):
++    """WebUI-specific configuration."""
++
++    external_apps: list[ExternalAppConfig] = Field(default_factory=list)
++
++    @model_validator(mode="after")
++    def validate_external_apps(self) -> "WebUIConfig":
++        if len(self.external_apps) > 20:
++            raise ValueError("external_apps supports at most 20 entries")
++        ids = [app.id for app in self.external_apps]
++        if len(set(ids)) != len(ids):
++            raise ValueError("external_apps ids must be unique")
++        return self
++
++
+ class HeartbeatConfig(Base):
+     """Heartbeat service configuration (now backed by cron)."""
+ 
+@@ -543,6 +601,7 @@ class Config(BaseSettings):
+     providers: ProvidersConfig = Field(default_factory=ProvidersConfig)
+     network: NetworkConfig = Field(default_factory=NetworkConfig)
+     gateway: GatewayConfig = Field(default_factory=GatewayConfig)
++    webui: WebUIConfig = Field(default_factory=WebUIConfig)
+     tools: ToolsConfig = Field(default_factory=ToolsConfig)
+     model_presets: dict[str, ModelPresetConfig] = Field(
+         default_factory=dict,
+diff --git a/nanobot/webui/settings_api.py b/nanobot/webui/settings_api.py
+index d7e48369e..f5fb34f2d 100644
+--- a/nanobot/webui/settings_api.py
++++ b/nanobot/webui/settings_api.py
+@@ -435,3 +435,13 @@ def update_runtime_config_settings(
+     config = _load_settings_config(config_path)
+     changed = runtime.update_runtime_config(config, values, local_browser=local_browser)
+     return _updated_settings(config, config_path, changed, requires_restart=changed)
++
++
++def update_external_apps_settings(
++    query: QueryParams,
++    *,
++    config_path: Path | None = None,
++) -> dict[str, Any]:
++    config = _load_settings_config(config_path)
++    changed = system.update_external_apps_settings(config, query)
++    return _updated_settings(config, config_path, changed, requires_restart=False)
+diff --git a/nanobot/webui/settings_routes.py b/nanobot/webui/settings_routes.py
+index b8687f2ed..fbc9963d9 100644
+--- a/nanobot/webui/settings_routes.py
++++ b/nanobot/webui/settings_routes.py
+@@ -58,6 +58,7 @@ from nanobot.webui.settings_api import (
+     settings_payload,
+     settings_usage_payload,
+     update_agent_settings,
++    update_external_apps_settings,
+     update_image_generation_settings,
+     update_model_call_order,
+     update_model_configuration,
+@@ -129,6 +130,7 @@ _SETTINGS_ROUTES = {
+     "/api/settings/network-safety/update": _SettingsRoute("capabilities", "network-update", "settings.network_safety.update"),
+     "/api/settings/sandbox/check": _SettingsRoute("system", "sandbox-check", "settings.sandbox.check"),
+     "/api/settings/runtime-config/update": _SettingsRoute("system", "runtime-config-update", "settings.runtime_config.update"),
++    "/api/settings/external-apps/update": _SettingsRoute("system", "external-apps-update", "settings.external_apps.update"),
+     "/api/settings/cli-apps": _SettingsRoute("system", "cli-list"),
+     "/api/settings/cli-apps/install": _SettingsRoute("system", "cli-install", "settings.cli_app.install"),
+     "/api/settings/cli-apps/update": _SettingsRoute("system", "cli-update", "settings.cli_app.update"),
+@@ -486,6 +488,7 @@ class WebUISettingsRouter:
+     def _system_operations(self) -> system_domain.SystemSettingsOperations:
+         return system_domain.SystemSettingsOperations(
+             update_runtime_config=update_runtime_config_settings,
++            update_external_apps=update_external_apps_settings,
+             cli_apps_payload=cli_apps_payload,
+             cli_apps_action=cli_apps_action,
+             nanobot_features_payload=nanobot_features_payload,
+diff --git a/nanobot/webui/settings_system.py b/nanobot/webui/settings_system.py
+index e434d7ae6..f55599d22 100644
+--- a/nanobot/webui/settings_system.py
++++ b/nanobot/webui/settings_system.py
+@@ -27,7 +27,7 @@ from nanobot.channels.contracts import (
+     channel_instance_config,
+     channel_update_instance_config,
+ )
+-from nanobot.config.schema import Config
++from nanobot.config.schema import Config, WebUIConfig
+ from nanobot.llm_usage import llm_usage_payload
+ from nanobot.optional_features import OptionalFeatureError, with_channel_runtime_status
+ from nanobot.runtime_admission import RuntimeAdmission
+@@ -59,6 +59,7 @@ from nanobot.webui.settings_contracts import (
+     WebUISettingsError,
+     bounded_int_param_alias,
+     flag_param,
++    parameter_value_alias,
+     query_first,
+ )
+ from nanobot.webui.settings_runtime import runtime_config_payload
+@@ -90,6 +91,7 @@ class SystemSettingsOperations:
+     apply_mcp_proxy: Callable[[str, str], None] | None
+     mcp_runtime_snapshot: Callable[[], MCPRuntimeSnapshot] | None
+     check_for_update: Callable[[], Awaitable[dict[str, Any]]]
++    update_external_apps: SettingsOperation
+     channel_feature_action: SettingsOperation | None = None
+     channel_runtime_status: Callable[[], dict[str, Any]] | None = None
+ 
+@@ -109,6 +111,7 @@ class SystemSettingsPayload(TypedDict):
+     version: dict[str, Any]
+     environment: GatewayEnvironmentPayload
+     docs: dict[str, Any]
++    external_apps: list[dict[str, str]]
+ 
+ 
+ _DOCS_STABLE_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+(?:\.post\d+)?$")
+@@ -183,6 +186,7 @@ def system_settings_payload(
+             "architecture": platform.machine(),
+         },
+         "docs": docs_payload(version),
++        "external_apps": [app.model_dump(by_alias=False) for app in config.webui.external_apps],
+     }
+     if include_usage:
+         payload["usage"] = llm_usage_payload(timezone_name=defaults.timezone)
+@@ -226,6 +230,31 @@ def update_agent_system_settings(config: Config, query: QueryParams) -> tuple[bo
+     return defaults != before, restart
+ 
+ 
++def update_external_apps_settings(config: Config, query: QueryParams) -> bool:
++    """Replace the WebUI's embedded external apps list."""
++    raw = parameter_value_alias(query, "external_apps", "externalApps")
++    if raw is None:
++        raise WebUISettingsError("external_apps is required", status=400)
++    if isinstance(raw, str):
++        try:
++            raw = json.loads(raw)
++        except ValueError:
++            raise WebUISettingsError("external_apps must be a JSON list", status=400) from None
++    if not isinstance(raw, list):
++        raise WebUISettingsError("external_apps must be a list", status=400)
++    try:
++        apps = WebUIConfig(external_apps=raw).external_apps
++    except ValidationError as exc:
++        message = "; ".join(
++            str(error.get("msg", "invalid entry")) for error in exc.errors()
++        )
++        raise WebUISettingsError(f"invalid external apps: {message}", status=400) from None
++    if apps == config.webui.external_apps:
++        return False
++    config.webui.external_apps = apps
++    return True
++
++
+ def save_channel_config_values(
+     config: Config,
+     name: str,
+@@ -527,6 +556,18 @@ class SystemSettingsHandler:
+             return SettingsRouteResult.success(
+                 payload, decorate_restart=True,
+             )
++        if action == "external-apps-update":
++            try:
++                payload = await asyncio.to_thread(
++                    self.settings.mutate,
++                    operations.update_external_apps,
++                    request.query,
++                )
++            except WebUISettingsError as exc:
++                return SettingsRouteResult.failure(exc.status, exc.message)
++            return SettingsRouteResult.success(
++                payload, decorate_restart=True,
++            )
+         if action == "cli-list":
+             return await self._cli_apps(request, operations)
+         if action.startswith("cli-"):
+diff --git a/tests/webui/test_external_apps_settings.py b/tests/webui/test_external_apps_settings.py
+new file mode 100644
+index 000000000..2d30ad70b
+--- /dev/null
++++ b/tests/webui/test_external_apps_settings.py
+@@ -0,0 +1,256 @@
++from __future__ import annotations
++
++import json
++from pathlib import Path
++from types import SimpleNamespace
++
++import pytest
++from pydantic import ValidationError
++from websockets.datastructures import Headers
++
++from nanobot.bus.queue import MessageBus
++from nanobot.config.loader import load_config, save_config
++from nanobot.config.schema import Config, ExternalAppConfig, WebUIConfig
++from nanobot.webui.settings_api import settings_payload as api_settings_payload
++from nanobot.webui.settings_api import update_external_apps_settings
++from nanobot.webui.settings_contracts import MutationParams, WebUISettingsError
++from nanobot.webui.settings_routes import WebUISettingsRouter
++from nanobot.webui.settings_services import WebUISettingsServices
++from nanobot.webui.settings_system import system_settings_payload
++from nanobot.webui.settings_system import (
++    update_external_apps_settings as update_external_apps_system_settings,
++)
++
++GRAFANA = {"id": "grafana", "name": "Grafana", "url": "https://dash.example.com"}
++JENKINS = {"id": "jenkins", "name": "Jenkins", "url": "http://127.0.0.1:8080/job"}
++
++
++def test_external_app_schema_accepts_http_and_https_urls() -> None:
++    apps = [
++        ExternalAppConfig(id="grafana", name="Grafana", url="https://dash.example.com"),
++        ExternalAppConfig(id="local-jobs_1", name="Jobs", url="http://localhost:8080/path?q=1"),
++    ]
++    assert [app.id for app in apps] == ["grafana", "local-jobs_1"]
++
++
++@pytest.mark.parametrize(
++    "url",
++    [
++        "javascript:alert(1)",
++        "data:text/html,<script>",
++        "file:///etc/passwd",
++        "ftp://example.com",
++        "example.com/app",
++        "//example.com/app",
++        "http://",
++        "https://bad host.com",
++        "https://example.com\nfoo",
++        "  ",
++    ],
++)
++def test_external_app_schema_rejects_non_http_urls(url: str) -> None:
++    with pytest.raises(ValidationError):
++        ExternalAppConfig(id="app", name="App", url=url)
++
++
++def test_external_app_schema_strips_and_bounds_fields() -> None:
++    app = ExternalAppConfig(id="  grafana  ", name="  Grafana  ", url="  https://dash.example.com  ")
++    assert (app.id, app.name, app.url) == ("grafana", "Grafana", "https://dash.example.com")
++    with pytest.raises(ValidationError):
++        ExternalAppConfig(id="app", name="   ", url="https://example.com")
++    with pytest.raises(ValidationError):
++        ExternalAppConfig(id="app", name="x" * 81, url="https://example.com")
++    with pytest.raises(ValidationError):
++        ExternalAppConfig(id="has space", name="App", url="https://example.com")
++    with pytest.raises(ValidationError):
++        ExternalAppConfig(id="x" * 65, name="App", url="https://example.com")
++
++
++def test_webui_config_rejects_duplicates_and_more_than_twenty_entries() -> None:
++    with pytest.raises(ValidationError, match="unique"):
++        WebUIConfig(external_apps=[GRAFANA, dict(GRAFANA, url="https://other.example.com")])
++    many = [dict(GRAFANA, id=f"app-{index}") for index in range(21)]
++    with pytest.raises(ValidationError, match="20"):
++        WebUIConfig(external_apps=many)
++    assert len(WebUIConfig(external_apps=many[:20]).external_apps) == 20
++
++
++def test_config_accepts_camel_case_and_snake_case_external_apps() -> None:
++    camel = Config.model_validate({"webui": {"externalApps": [GRAFANA]}})
++    snake = Config.model_validate({"webui": {"external_apps": [GRAFANA]}})
++    assert camel.webui.external_apps == snake.webui.external_apps
++    assert camel.webui.external_apps[0].url == GRAFANA["url"]
++    dumped = camel.model_dump(by_alias=True)
++    assert dumped["webui"]["externalApps"] == [GRAFANA]
++    assert camel.model_dump()["webui"]["external_apps"] == [GRAFANA]
++    assert Config().webui.external_apps == []
++
++
++def test_external_apps_round_trip_through_saved_config(tmp_path: Path) -> None:
++    config_path = tmp_path / "config.json"
++    config = Config.model_validate({"webui": {"externalApps": [GRAFANA]}})
++    save_config(config, config_path)
++    assert json.loads(config_path.read_text(encoding="utf-8"))["webui"]["externalApps"] == [GRAFANA]
++    loaded = load_config(config_path)
++    assert loaded.webui.external_apps == [ExternalAppConfig(**GRAFANA)]
++
++
++def test_system_settings_payload_exposes_external_apps(tmp_path: Path) -> None:
++    config = Config.model_validate({"webui": {"external_apps": [GRAFANA, JENKINS]}})
++    payload = system_settings_payload(
++        config,
++        config_path=tmp_path / "config.json",
++        version="0.0.0-test",
++        include_usage=False,
++    )
++    assert payload["external_apps"] == [GRAFANA, JENKINS]
++    empty = system_settings_payload(
++        Config(),
++        config_path=tmp_path / "config.json",
++        version="0.0.0-test",
++        include_usage=False,
++    )
++    assert empty["external_apps"] == []
++    assert api_settings_payload(config_path=tmp_path / "missing.json")["external_apps"] == []
++
++
++def test_update_external_apps_settings_replaces_list_and_reports_changes() -> None:
++    config = Config.model_validate({"webui": {"external_apps": [GRAFANA]}})
++    assert update_external_apps_system_settings(
++        config,
++        MutationParams({"external_apps": [GRAFANA, JENKINS]}),
++    ) is True
++    assert [app.id for app in config.webui.external_apps] == ["grafana", "jenkins"]
++    assert update_external_apps_system_settings(
++        config,
++        MutationParams({"externalApps": [GRAFANA, JENKINS]}),
++    ) is False
++    assert update_external_apps_system_settings(
++        config,
++        MutationParams({"external_apps": json.dumps([GRAFANA])}),
++    ) is True
++    assert config.webui.external_apps == [ExternalAppConfig(**GRAFANA)]
++    # HTTP query params arrive as JSON strings.
++    assert update_external_apps_system_settings(
++        config,
++        {"external_apps": [json.dumps([GRAFANA, JENKINS])]},
++    ) is True
++    assert len(config.webui.external_apps) == 2
++
++
++@pytest.mark.parametrize(
++    "params",
++    [
++        MutationParams({"external_apps": [{"id": "bad", "name": "Bad", "url": "javascript:alert(1)"}]}),
++        MutationParams({"externalApps": [{"id": "bad", "name": "Bad", "url": "javascript:alert(1)"}]}),
++        MutationParams({"external_apps": [{"id": "bad", "name": "", "url": "https://example.com"}]}),
++        MutationParams({"external_apps": [{"id": "a", "name": "A", "url": "https://a.test"}, {"id": "a", "name": "B", "url": "https://b.test"}]}),
++        MutationParams({"external_apps": [{"id": f"a{i}", "name": "A", "url": "https://a.test"} for i in range(21)]}),
++        MutationParams({"external_apps": "not-json"}),
++        MutationParams({"external_apps": {"id": "a"}}),
++        MutationParams({}),
++    ],
++)
++def test_update_external_apps_settings_rejects_invalid_input(params: MutationParams) -> None:
++    config = Config.model_validate({"webui": {"external_apps": [GRAFANA]}})
++    with pytest.raises(WebUISettingsError) as exc_info:
++        update_external_apps_system_settings(config, params)
++    assert exc_info.value.status == 400
++    assert config.webui.external_apps == [ExternalAppConfig(**GRAFANA)]
++
++
++def _settings_router(config_path: Path) -> WebUISettingsRouter:
++    return WebUISettingsRouter(
++        settings=WebUISettingsServices.create(config_path),
++        bus=MessageBus(),
++        logger=SimpleNamespace(exception=lambda *_args: None, warning=lambda *_args: None),
++        check_api_token=lambda _request: True,
++        parse_query=lambda path: {},
++        json_response=lambda payload, **_kwargs: SimpleNamespace(payload=payload),
++        error_response=lambda status, message: (status, message),
++        runtime_surface="browser",
++        runtime_capabilities={},
++        mcp_runtime_snapshot=None,
++        mcp_reload=None,
++        mcp_apply_proxy=None,
++        image_generation_reload=None,
++        mcp_oauth_redirect_uri=lambda _request: "https://gateway.example/auth/mcp/callback",
++    )
++
++
++@pytest.mark.asyncio
++async def test_external_apps_update_route_round_trip_and_errors(tmp_path: Path) -> None:
++    config_path = tmp_path / "config.json"
++    save_config(Config(), config_path)
++    router = _settings_router(config_path)
++
++    result = await router.dispatch_mutation(
++        None,
++        Headers(),
++        "settings.external_apps.update",
++        MutationParams({"external_apps": [GRAFANA, JENKINS]}),
++    )
++    assert result.status_code == 200
++    assert result.result is not None
++    assert result.result["external_apps"] == [GRAFANA, JENKINS]
++    assert load_config(config_path).webui.external_apps == [
++        ExternalAppConfig(**GRAFANA),
++        ExternalAppConfig(**JENKINS),
++    ]
++
++    # Idempotent repeat keeps the same saved state.
++    result = await router.dispatch_mutation(
++        None,
++        Headers(),
++        "settings.external_apps.update",
++        MutationParams({"externalApps": [GRAFANA, JENKINS]}),
++    )
++    assert result.status_code == 200
++
++    failure = await router.dispatch_mutation(
++        None,
++        Headers(),
++        "settings.external_apps.update",
++        MutationParams({"external_apps": [{"id": "evil", "name": "Evil", "url": "javascript:alert(1)"}]}),
++    )
++    assert failure.status_code == 400
++    assert "url" in str(failure.message)
++    assert load_config(config_path).webui.external_apps == [
++        ExternalAppConfig(**GRAFANA),
++        ExternalAppConfig(**JENKINS),
++    ]
++
++
++@pytest.mark.asyncio
++async def test_external_apps_update_settings_api_wrapper_saves_payload(tmp_path: Path) -> None:
++    config_path = tmp_path / "config.json"
++    save_config(Config.model_validate({"webui": {"external_apps": [GRAFANA]}}), config_path)
++    payload = update_external_apps_settings(
++        MutationParams({"external_apps": [GRAFANA, JENKINS]}),
++        config_path=config_path,
++    )
++    assert payload["external_apps"] == [GRAFANA, JENKINS]
++    assert payload["requires_restart"] is False
++    assert load_config(config_path).webui.external_apps == [
++        ExternalAppConfig(**GRAFANA),
++        ExternalAppConfig(**JENKINS),
++    ]
++    with pytest.raises(WebUISettingsError) as exc_info:
++        update_external_apps_settings(
++            MutationParams({"external_apps": [{"id": "x", "name": "X", "url": "data:text/html,x"}]}),
++            config_path=config_path,
++        )
++    assert exc_info.value.status == 400
++
++
++def test_external_apps_route_is_registered_as_a_mutation() -> None:
++    from nanobot.webui.settings_routes import (
++        _SETTINGS_MUTATION_PATHS,
++        _SETTINGS_ROUTES,
++        _SETTINGS_WS_ROUTES,
++    )
++
++    path = "/api/settings/external-apps/update"
++    assert path in _SETTINGS_ROUTES
++    assert path in _SETTINGS_MUTATION_PATHS
++    assert _SETTINGS_WS_ROUTES["settings.external_apps.update"].action == "external-apps-update"
+diff --git a/tests/webui/test_settings_system.py b/tests/webui/test_settings_system.py
+index f1219c898..2c3e4c6ac 100644
+--- a/tests/webui/test_settings_system.py
++++ b/tests/webui/test_settings_system.py
+@@ -66,7 +66,11 @@ def test_system_domain_owns_runtime_dto_and_agent_updates(tmp_path, monkeypatch)
+         "architecture": platform.machine(),
+     }
+     assert payload["docs"]["version"] == "0.3.0"
+-    assert set(payload) == {"runtime", "runtime_config", "usage", "advanced", "version", "environment", "docs"}
++    assert payload["external_apps"] == []
++    assert set(payload) == {
++        "runtime", "runtime_config", "usage", "advanced", "version", "environment", "docs",
++        "external_apps",
++    }
+ 
+ 
+ def test_system_domain_validates_channel_field_values() -> None:
+-- 
+2.55.0.windows.5
+
