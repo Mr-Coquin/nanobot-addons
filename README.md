@@ -44,6 +44,8 @@ This project is **unofficial** and is **not affiliated with HKUDS or the nanobot
 | 🔌 | [SandBase connection](addons/sandbase-connection/) | Config recipe | ✅ | [![declined upstream](https://img.shields.io/badge/status-declined_upstream-red.svg)](https://github.com/HKUDS/nanobot/issues/7219) | SandBase via a custom OpenAI-compatible connection, no code changes needed. |
 | 🤫 | [Silent cron replies](addons/silent-cron-replies/) | Patch | ✅ | [![not proposed yet](https://img.shields.io/badge/status-not_proposed_yet-lightgrey.svg)](#) | Scheduled checks that stay silent when there is nothing to report (`NO_REPLY`). |
 | 🧩 | [External apps in the WebUI](addons/external-apps/) | Patch | ✅ | [![proposed](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7362) | Show any web app (browser view, n8n, dashboards) inside the WebUI, configured in settings. |
+| 📨 | [Session queue mode](addons/session-queue-mode/) | Patch | ✅ | [![proposed](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7388) | Choose `steer` (default) or `followup` queueing so messages arriving while a session is busy run sequentially instead of interrupting. |
+| 📋 | [SQLite WAL Kanban board](addons/sqlite-kanban/) | Patch | ✅ | [![proposed](https://img.shields.io/badge/status-proposed-blue.svg)](https://github.com/HKUDS/nanobot/issues/7389) | Persistent SQLite WAL task board with dependencies, resource locks, async full-MCP workers, approval gates, and a WebUI `#/kanban` tab. |
 
 ## How installation works
 
